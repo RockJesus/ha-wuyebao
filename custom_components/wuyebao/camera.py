@@ -68,6 +68,12 @@ async def async_setup_entry(
 
     async_add_entities(entities)
 
+    # Track cache-bearing entities so unload can free their pictures now
+    # instead of waiting for garbage collection.
+    hass.data[DOMAIN].setdefault("media_cache_entities", []).extend(
+        entity for entity in entities if hasattr(entity, "clear_media_cache")
+    )
+
     if not gates:
         # Transient API hiccup right after HA restart: retry later so the
         # camera entities are created once the cached list becomes available.
@@ -103,6 +109,9 @@ async def _retry_add_cameras(
                 if manager is not None:
                     manager.register_gate(_gate_id(gate), gate, client)
         async_add_entities(entities)
+        hass.data[DOMAIN].setdefault("media_cache_entities", []).extend(
+            entity for entity in entities if hasattr(entity, "clear_media_cache")
+        )
         return
 
 
@@ -209,6 +218,8 @@ class WuYeBaoCamera(Camera):
         # images on every HA camera poll (request-volume reduction).
         self._last_image: bytes | None = None
         self._last_image_url: str | None = None
+        # Session generation this cache belongs to (-1 = not yet synced).
+        self._cache_epoch: int = -1
 
         self._attr_unique_id = f"{entry_id}_camera_{self._gid}"
         self._attr_device_info = self._build_device_info(gate)
@@ -232,10 +243,26 @@ class WuYeBaoCamera(Camera):
             "最近访客时间": self._last_visit_time,
         }
 
+    def clear_media_cache(self, epoch: int | None = None) -> None:
+        """Drop the cached snapshot bytes.
+
+        Called when the API session generation changes (new login / account
+        or community switch) and on config-entry unload, so a picture from a
+        previous session can never be served for the new one.
+        """
+        self._last_image = None
+        self._last_image_url = None
+        self._last_visit_time = None
+        if epoch is not None:
+            self._cache_epoch = epoch
+
     async def async_camera_image(
         self, width: int | None = None, height: int | None = None
     ) -> bytes | None:
         """Return the latest matched snapshot for this gate only."""
+        epoch = getattr(self._client, "session_epoch", 0)
+        if epoch != self._cache_epoch:
+            self.clear_media_cache(epoch)
         try:
             info = await self._client.get_latest_call_info(self._gate)
             if info:

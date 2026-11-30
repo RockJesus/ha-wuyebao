@@ -71,6 +71,10 @@ class WuYeBaoClient:
         self._refresh_token: str | None = None
         self._token_expires: int = 0
         self._sip_token_expires: int = 0
+        # Session generation: bumped on every successful login so media
+        # caches held by camera/image entities can detect an account or
+        # community switch and drop stale pictures immediately.
+        self.session_epoch: int = 0
 
         self.user_id: str | None = None
         self.owner_id: str | None = None
@@ -190,6 +194,14 @@ class WuYeBaoClient:
 
         self._token_expires = int(time.time()) + 7 * 24 * 3600
         _LOGGER.info("Login successful")
+
+        # New session: bump the generation and drop per-session caches so
+        # no picture or call record from a previous account/community can
+        # leak into the new session.
+        self.session_epoch += 1
+        self._calls_cache = None
+        self._calls_cache_ts = 0.0
+        self.hub_data.clear()
 
         # Get community info (optional)
         try:

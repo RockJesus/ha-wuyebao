@@ -331,5 +331,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # camera stream dead (v7.0.7 fix).
         hass.data[DOMAIN].pop("rtsp_server", None)
         hass.data[DOMAIN].pop("video_manager", None)
+        # Drop media caches now instead of waiting for garbage collection.
+        for entity in hass.data[DOMAIN].pop("media_cache_entities", []):
+            try:
+                entity.clear_media_cache()
+            except Exception:  # noqa: BLE001 - cleanup must never block unload
+                pass
         hass.data[DOMAIN].pop(entry.entry_id)
     return unload_ok

@@ -32,11 +32,15 @@ async def async_setup_entry(
     """Set up 物业宝 image entities on the hub device."""
     client: WuYeBaoClient = hass.data[DOMAIN][entry.entry_id]
 
-    async_add_entities(
-        [
-            WuYeBaoFaceImage(hass, client, entry.entry_id),
-            WuYeBaoCallsImage(hass, client, entry.entry_id),
-        ]
+    entities = [
+        WuYeBaoFaceImage(hass, client, entry.entry_id),
+        WuYeBaoCallsImage(hass, client, entry.entry_id),
+    ]
+    async_add_entities(entities)
+    # Track cache-bearing entities so unload can free their pictures now
+    # instead of waiting for garbage collection.
+    hass.data[DOMAIN].setdefault("media_cache_entities", []).extend(
+        entity for entity in entities if hasattr(entity, "clear_media_cache")
     )
 
 
@@ -86,9 +90,29 @@ class _WuYeBaoHubImage(ImageEntity):
         # fail on the upstream URL); picture bytes come from ``async_image()``.
         self._current_url: str | None = None
         self._cached_content: bytes | None = None
+        # Session generation this cache belongs to (-1 = not yet synced).
+        self._cache_epoch: int = -1
 
     def _extract_url(self, data: Any) -> str | None:
         raise NotImplementedError
+
+    def clear_media_cache(self, epoch: int | None = None) -> None:
+        """Drop the cached picture bytes and its source URL.
+
+        Called when the API session generation changes (new login / account
+        or community switch) and on config-entry unload, so a picture from a
+        previous session can never be served for the new one.
+        """
+        self._cached_content = None
+        self._current_url = None
+        if epoch is not None:
+            self._cache_epoch = epoch
+
+    def _sync_session(self) -> None:
+        """Invalidate the cache if the API session generation changed."""
+        epoch = getattr(self._client, "session_epoch", 0)
+        if epoch != self._cache_epoch:
+            self.clear_media_cache(epoch)
 
     async def _download(self, url: str) -> bytes | None:
         """Download picture bytes through the API client's HTTP session."""
@@ -100,6 +124,7 @@ class _WuYeBaoHubImage(ImageEntity):
 
     async def async_update(self) -> None:
         """Refresh image URL from the hub cache and push if it changed."""
+        self._sync_session()
         data = self._client.hub_data.get(self._key)
         url = self._extract_url(data)
         if not url:
@@ -123,6 +148,7 @@ class _WuYeBaoHubImage(ImageEntity):
         (v7.0.9) or advertising ``image_url`` (v7.0.7) both made the proxy
         answer 500.
         """
+        self._sync_session()
         if self._cached_content:
             return self._cached_content
         if not self._current_url:
