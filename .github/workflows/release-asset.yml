@@ -15,7 +15,9 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Build release asset
-        run: zip -r -q wuyebao.zip hacs.json README.md custom_components/wuyebao
+        run: |
+          cd custom_components/wuyebao
+          zip -r -q "$GITHUB_WORKSPACE/wuyebao.zip" . -x "*/__pycache__/*"
 
       - name: Attach asset to release
         uses: softprops/action-gh-release@v2
