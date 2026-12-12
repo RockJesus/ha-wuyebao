@@ -10,5 +10,8 @@
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/RockJesus/ha-wuyebao/issues",
   "requirements": [],
-  "version": "7.5.3"
+  "version": "7.5.4",
+  "categories": [
+    "security_safety.locks_access"
+  ]
 }
