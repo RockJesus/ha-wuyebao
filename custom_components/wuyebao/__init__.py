@@ -6,6 +6,7 @@ import logging
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -218,8 +219,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         except Exception as err:
             _LOGGER.warning("Failed to get owner info: %s", err)
     except Exception as err:
-        _LOGGER.error("Failed to login: %s", err)
-        return False
+        # Transient upstream/network failures must be retried by Home
+        # Assistant instead of failing the entry: raising ConfigEntryNotReady
+        # puts the entry in "retrying" state and shows the reason in the UI,
+        # so a short cloud hiccup at boot does not look like a broken
+        # integration in the log.
+        raise ConfigEntryNotReady(f"登录失败: {err}") from err
 
     hass.data[DOMAIN][entry.entry_id] = client
 
