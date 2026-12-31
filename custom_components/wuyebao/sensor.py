@@ -50,6 +50,7 @@ async def async_setup_entry(
         WuYeBaoNoticeSensor(client, entry.entry_id),
         WuYeBaoAlarmSensor(client, entry.entry_id),
         WuYeBaoImageStatsSensor(client, entry.entry_id),
+        WuYeBaoVisitorPollSensor(entry.entry_id),
     ]
 
     # One stream-address sensor per gate device (mounted on the same device
@@ -360,6 +361,44 @@ class _WuYeBaoHubSensor(SensorEntity):
 
     def _attrs_from(self, data: Any) -> dict[str, Any]:
         return {}
+
+
+class WuYeBaoVisitorPollSensor(SensorEntity):
+    """Diagnostics sensor: visitor-call poller health and activity.
+
+    Primary value = visitor-call events fired since start. Attributes expose
+    poll cadence, the last event (time + gate) and poller errors, so "为什么
+    没有触发访客事件" can be answered from one entity.
+    """
+
+    _attr_has_entity_name = True
+    _attr_name = "访客呼叫监测"
+    _attr_icon = "mdi:doorbell-video"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, entry_id: str) -> None:
+        """Initialize the sensor."""
+        self._attr_unique_id = f"{entry_id}_visitor_poll_stats"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, f"{entry_id}_hub")},
+            name="物业宝 主站",
+            manufacturer="深圳家和云联",
+            model="物业宝 集成",
+        )
+
+    async def async_update(self) -> None:
+        """Read the counters kept by the visitor-call poller."""
+        stats = self.hass.data.get(DOMAIN, {}).get("visitor_poll_stats", {})
+        self._attr_native_value = stats.get("events", 0)
+        self._attr_extra_state_attributes = {
+            "轮询次数": stats.get("polls"),
+            "最近轮询时间": stats.get("last_poll"),
+            "最近呼叫时间": stats.get("last_event"),
+            "最近呼叫门": stats.get("last_event_gate"),
+            "错误次数": stats.get("errors"),
+            "最近错误": stats.get("last_error"),
+        }
 
 
 class WuYeBaoImageStatsSensor(SensorEntity):

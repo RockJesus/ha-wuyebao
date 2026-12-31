@@ -90,6 +90,19 @@ async def _visitor_call_poller(
     """
     _LOGGER.info("Visitor auto-open poller started for %d gates", len(gates))
     seen: dict[str, str] = {}
+    # Runtime counters surfaced by the "访客呼叫监测" diagnostics sensor.
+    stats: dict[str, Any] = hass.data[DOMAIN].setdefault(
+        "visitor_poll_stats",
+        {
+            "polls": 0,
+            "events": 0,
+            "errors": 0,
+            "last_poll": None,
+            "last_event": None,
+            "last_event_gate": None,
+            "last_error": None,
+        },
+    )
     while True:
         try:
             # Server-side filtered list: ONLY the calls addressed to the
@@ -106,6 +119,8 @@ async def _visitor_call_poller(
                     _LOGGER.debug("Own-unit call fetch failed: %s", err)
                     unit_calls = []
             unit_tokens = {client._call_token(c) for c in unit_calls}
+            stats["polls"] = int(stats.get("polls") or 0) + 1
+            stats["last_poll"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
             per_gate = await client.get_latest_calls_per_gate(gates)
             for gid, call in per_gate.items():
                 token = client._call_token(call)
@@ -174,6 +189,11 @@ async def _visitor_call_poller(
                     },
                 )
                 _LOGGER.info("Visitor call at gate %s (own unit)", gid)
+                stats["events"] = int(stats.get("events") or 0) + 1
+                stats["last_event"] = time.strftime(
+                    "%Y-%m-%d %H:%M:%S", time.localtime()
+                )
+                stats["last_event_gate"] = alias or gid
                 if auto_open_state.get(gid):
                     _LOGGER.info("Visitor call at gate %s -> auto open", gid)
                     started = time.monotonic()
@@ -202,7 +222,9 @@ async def _visitor_call_poller(
                         switch.async_write_ha_state()
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001 - polling must never die
+        except Exception as err:  # noqa: BLE001 - polling must never die
+            stats["errors"] = int(stats.get("errors") or 0) + 1
+            stats["last_error"] = f"{type(err).__name__}: {err}"
             # Log with traceback: a silent debug-level message previously hid
             # a NameError that disabled the event and auto-open entirely.
             _LOGGER.exception("Visitor call poll error")
