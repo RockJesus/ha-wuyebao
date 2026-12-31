@@ -11,9 +11,18 @@ from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers import entity_registry as er
 
-from .const import CONF_PASSWORD, CONF_USERNAME, DOMAIN, EVENT_VISITOR_CALL
+from .const import (
+    CONF_PASSWORD,
+    CONF_USERNAME,
+    DOMAIN,
+    EVENT_VISITOR_CALL,
+    MISSED_CALL_MAX_AGE,
+    VISITOR_SEEN_SAVE_INTERVAL,
+    VISITOR_SEEN_STORAGE_VERSION,
+)
 from .api import WuYeBaoClient
 from .rtsp_server import RtspServer, VideoSessionManager
 
@@ -73,12 +82,20 @@ async def _visitor_call_poller(
     client: WuYeBaoClient,
     auto_open_state: dict[str, bool],
     gates: list[dict[str, Any]],
+    entry_id: str = "",
 ) -> None:
     """Poll call records; fire visitor-call events and auto-open gates.
 
-    On startup the poller only learns the current call tokens (so an old call
-    is never re-triggered).  Afterwards, whenever a NEW call token appears for
-    a gate the poller:
+    The last-seen call token of every gate is persisted (``Store``), so a
+    restart no longer silently drops the calls that arrived while Home
+    Assistant was down: if the stored snapshot is at most
+    ``MISSED_CALL_MAX_AGE`` seconds old and a gate already shows a different
+    call, that call is replayed as an event with ``recovered: true`` - but the
+    door is NOT auto-opened (the visitor has most likely left by then).
+
+    Without a usable stored snapshot the poller only learns the current call
+    tokens (so an old call is never re-triggered).  Afterwards, whenever a NEW
+    call token appears for a gate the poller:
 
     1. validates the call belongs to the owner's OWN unit before doing
        anything (issue #1: community-wide spam).  Unit doors are verified
@@ -89,13 +106,35 @@ async def _visitor_call_poller(
     3. opens the door if that gate's "来访自动开门" switch is ON.
     """
     _LOGGER.info("Visitor auto-open poller started for %d gates", len(gates))
+    store: Store | None = None
     seen: dict[str, str] = {}
+    saved_at = 0.0
+    if entry_id:
+        store = Store(
+            hass, VISITOR_SEEN_STORAGE_VERSION, f"{DOMAIN}.visitor_seen.{entry_id}"
+        )
+        try:
+            stored = await store.async_load() or {}
+            seen = {str(k): str(v) for k, v in (stored.get("seen") or {}).items()}
+            saved_at = float(stored.get("saved_at") or 0)
+            _LOGGER.info(
+                "Loaded %d persisted visitor call tokens (saved %s)",
+                len(seen),
+                time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(saved_at))
+                if saved_at
+                else "never",
+            )
+        except Exception as err:  # noqa: BLE001 - never block setup on storage
+            _LOGGER.debug("Visitor seen store load failed: %s", err)
+            seen = {}
+            saved_at = 0.0
     # Runtime counters surfaced by the "访客呼叫监测" diagnostics sensor.
     stats: dict[str, Any] = hass.data[DOMAIN].setdefault(
         "visitor_poll_stats",
         {
             "polls": 0,
             "events": 0,
+            "recovered": 0,
             "errors": 0,
             "last_poll": None,
             "last_event": None,
@@ -103,6 +142,8 @@ async def _visitor_call_poller(
             "last_error": None,
         },
     )
+    first_pass = True
+    last_save = time.monotonic()
     while True:
         try:
             # Server-side filtered list: ONLY the calls addressed to the
@@ -122,15 +163,27 @@ async def _visitor_call_poller(
             stats["polls"] = int(stats.get("polls") or 0) + 1
             stats["last_poll"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
             per_gate = await client.get_latest_calls_per_gate(gates)
+            tokens_dirty = False
             for gid, call in per_gate.items():
                 token = client._call_token(call)
                 prev = seen.get(gid)
+                # Call that appeared while HA was down: replay it (event only,
+                # no auto-open) when the downtime window is still short.
+                recovered = (
+                    first_pass
+                    and prev is not None
+                    and token != prev
+                    and bool(saved_at)
+                    and (time.time() - saved_at) <= MISSED_CALL_MAX_AGE
+                )
                 if prev is None:
                     seen[gid] = token
+                    tokens_dirty = True
                     continue
                 if token == prev:
                     continue
                 seen[gid] = token
+                tokens_dirty = True
                 gate = next(
                     (
                         g
@@ -186,14 +239,32 @@ async def _visitor_call_poller(
                         "time": ts,
                         "image_url": call.get("imageUrl"),
                         "is_unit_door": bool(gate.get("unitId")),
+                        "recovered": recovered,
                     },
                 )
-                _LOGGER.info("Visitor call at gate %s (own unit)", gid)
+                if recovered:
+                    _LOGGER.info(
+                        "Visitor call at gate %s (own unit, recovered after restart)",
+                        gid,
+                    )
+                    stats["recovered"] = int(stats.get("recovered") or 0) + 1
+                else:
+                    _LOGGER.info("Visitor call at gate %s (own unit)", gid)
                 stats["events"] = int(stats.get("events") or 0) + 1
                 stats["last_event"] = time.strftime(
                     "%Y-%m-%d %H:%M:%S", time.localtime()
                 )
                 stats["last_event_gate"] = alias or gid
+                if recovered:
+                    # Deliberately never auto-open a door for a call that was
+                    # ring-buffered by a restart: the visitor has probably
+                    # already left, and opening a shared entrance minutes
+                    # later is worse than missing the bell.
+                    if auto_open_state.get(gid):
+                        _LOGGER.info(
+                            "Recovered call at gate %s -> auto open skipped", gid
+                        )
+                    continue
                 if auto_open_state.get(gid):
                     _LOGGER.info("Visitor call at gate %s -> auto open", gid)
                     started = time.monotonic()
@@ -220,6 +291,19 @@ async def _visitor_call_poller(
                     )
                     if switch is not None:
                         switch.async_write_ha_state()
+            if store is not None and (
+                tokens_dirty
+                or (time.monotonic() - last_save) >= VISITOR_SEEN_SAVE_INTERVAL
+            ):
+                try:
+                    saved_at = time.time()
+                    last_save = time.monotonic()
+                    await store.async_save(
+                        {"seen": seen, "saved_at": saved_at}
+                    )
+                except Exception as err:  # noqa: BLE001
+                    _LOGGER.debug("Visitor seen store save failed: %s", err)
+            first_pass = False
         except asyncio.CancelledError:
             raise
         except Exception as err:  # noqa: BLE001 - polling must never die
@@ -337,7 +421,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         poll_gates = []
     poll_task = entry.async_create_background_task(
         hass,
-        _visitor_call_poller(hass, client, auto_open_state, poll_gates),
+        _visitor_call_poller(
+            hass, client, auto_open_state, poll_gates, entry.entry_id
+        ),
         "wuyebao-visitor-auto-open",
     )
     hass.data[DOMAIN]["visitor_poll_task"] = poll_task

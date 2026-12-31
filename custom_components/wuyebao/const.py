@@ -51,3 +51,12 @@ EVENT_VISITOR_CALL = "wuyebao_visitor_call"
 # SIP
 DEFAULT_SIP_SERVER = "new-sip.jhws.top"
 DEFAULT_SIP_PORT = 58583
+
+# 访客呼叫去重令牌的持久化存储：
+# HA 重启后 seen 表不再从零开始，停机窗口内到达的呼叫可以补发事件。
+VISITOR_SEEN_STORAGE_VERSION = 1
+# 只在停机窗口不超过该秒数时补发事件（避免几小时/几天前的旧呼叫被重放）。
+MISSED_CALL_MAX_AGE = 900
+# 心跳落盘间隔：saved_at 必须代表"上次还活着"的时间，否则长时间无呼叫后重启
+# 会被判定为停机过久而漏补发。令牌有变化时立即落盘。
+VISITOR_SEEN_SAVE_INTERVAL = 120

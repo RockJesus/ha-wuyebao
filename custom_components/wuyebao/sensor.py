@@ -367,8 +367,9 @@ class WuYeBaoVisitorPollSensor(SensorEntity):
     """Diagnostics sensor: visitor-call poller health and activity.
 
     Primary value = visitor-call events fired since start. Attributes expose
-    poll cadence, the last event (time + gate) and poller errors, so "为什么
-    没有触发访客事件" can be answered from one entity.
+    poll cadence, the last event (time + gate), how many calls were replayed
+    after a restart (``recovered``) and poller errors, so "为什么没有触发访客
+    事件" can be answered from one entity.
     """
 
     _attr_has_entity_name = True
@@ -396,6 +397,7 @@ class WuYeBaoVisitorPollSensor(SensorEntity):
             "最近轮询时间": stats.get("last_poll"),
             "最近呼叫时间": stats.get("last_event"),
             "最近呼叫门": stats.get("last_event_gate"),
+            "重启补发次数": stats.get("recovered", 0),
             "错误次数": stats.get("errors"),
             "最近错误": stats.get("last_error"),
         }
