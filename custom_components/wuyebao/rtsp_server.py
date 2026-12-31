@@ -57,6 +57,16 @@ class VideoSessionManager:
         # DESCRIBE/PLAY background session-starts (shielded, may outlive the
         # client request); cancelled on shutdown so unload never waits on them
         self._pending_tasks: set[asyncio.Task] = set()
+        # Lifetime counters surfaced by the "串流会话监测" diagnostics sensor.
+        # Without them a leaked session (a SIP call that never got closed)
+        # is invisible until the device starts refusing new calls.
+        self._stats: dict[str, int] = {
+            "created": 0,
+            "rebuilds": 0,
+            "rate_limited": 0,
+            "idle_closed": 0,
+            "subscribe_denied": 0,
+        }
 
     def _track(self, task: asyncio.Task) -> asyncio.Task:
         self._pending_tasks.add(task)
@@ -150,6 +160,7 @@ class VideoSessionManager:
                 await asyncio.to_thread(call.stop)
                 return None
             self._sessions[key] = call
+            self._stats["created"] += 1
             return call
 
     async def _start_locked(self, gate_id: str) -> SipMonitorCall | None:
@@ -222,6 +233,7 @@ class VideoSessionManager:
             got_video = await asyncio.to_thread(call.wait_for_video, 60.0)
             if got_video:
                 self._sessions[gate_id] = call
+                self._stats["created"] += 1
                 return call
             _LOGGER.warning(
                 "No video media for %s, tearing down and retrying | %s | nals=%s",
@@ -317,11 +329,13 @@ class VideoSessionManager:
                         "stopping session until the client reconnects",
                         gid,
                     )
+                    self._stats["rate_limited"] += 1
                     sess = self._sessions.pop(gid, None)
                     if sess is not None:
                         await asyncio.to_thread(sess.stop)
                     continue
                 self._restarting.add(gid)
+                self._stats["rebuilds"] += 1
                 sess = self._sessions.pop(gid, None)
                 if sess is not None:
                     _LOGGER.warning(
@@ -355,6 +369,7 @@ class VideoSessionManager:
     def add_subscriber(self, gate_id: str, s: socket.socket, target: tuple) -> bool:
         sess = self._sessions.get(gate_id)
         if sess is None:
+            self._stats["subscribe_denied"] += 1
             return False
         sess.add_subscriber(s, target)
         return True
@@ -362,6 +377,7 @@ class VideoSessionManager:
     def add_tcp_subscriber(self, gate_id: str, loop, writer, channel: int = 0) -> bool:
         sess = self._sessions.get(gate_id)
         if sess is None:
+            self._stats["subscribe_denied"] += 1
             return False
         sess.add_tcp_subscriber(loop, writer, channel)
         return True
@@ -401,7 +417,33 @@ class VideoSessionManager:
             if sess.subscriber_count() > 0:
                 return
             self._sessions.pop(gate_id, None)
+            self._stats["idle_closed"] += 1
         await asyncio.to_thread(sess.stop)
+
+    def stats(self) -> dict[str, int]:
+        """Snapshot of live and lifetime session counters (diagnostics)."""
+        active = len(self._sessions)
+        subscribers = 0
+        with_media = 0
+        for sess in self._sessions.values():
+            try:
+                subscribers += max(int(sess.subscriber_count()), 0)
+            except Exception:  # noqa: BLE001 - diagnostics must never raise
+                pass
+            try:
+                if sess.has_media():
+                    with_media += 1
+            except Exception:  # noqa: BLE001
+                pass
+        snapshot = {
+            "active": active,
+            "subscribers": subscribers,
+            "with_media": with_media,
+            "stream_addressable": len(self._gates),
+            "restarting": len(self._restarting),
+        }
+        snapshot.update({k: int(v) for k, v in self._stats.items()})
+        return snapshot
 
     async def shutdown(self) -> None:
         """Tear down all sessions. Never blocks the config-entry unload:

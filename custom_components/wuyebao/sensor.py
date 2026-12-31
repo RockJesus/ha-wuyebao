@@ -51,6 +51,7 @@ async def async_setup_entry(
         WuYeBaoAlarmSensor(client, entry.entry_id),
         WuYeBaoImageStatsSensor(client, entry.entry_id),
         WuYeBaoVisitorPollSensor(entry.entry_id),
+        WuYeBaoStreamSessionSensor(entry.entry_id),
     ]
 
     # One stream-address sensor per gate device (mounted on the same device
@@ -402,6 +403,62 @@ class WuYeBaoVisitorPollSensor(SensorEntity):
             "上次存活时间": stats.get("saved_at"),
             "错误次数": stats.get("errors"),
             "最近错误": stats.get("last_error"),
+        }
+
+
+class WuYeBaoStreamSessionSensor(SensorEntity):
+    """Diagnostics sensor: built-in RTSP session health.
+
+    Primary value = sessions currently held open. Attributes expose subscriber
+    count, how many sessions already deliver media, lifetime create/rebuild/
+    rate-limit/idle-close counters and how many gates are addressable. A value
+    hovering near the gate count with ``累计新建`` climbing forever means
+    sessions are leaking (SIP calls never closed), which eventually makes the
+    door device refuse new calls.
+    """
+
+    _attr_has_entity_name = True
+    _attr_name = "串流会话监测"
+    _attr_icon = "mdi:video-switch"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = "个"
+
+    def __init__(self, entry_id: str) -> None:
+        """Initialize the sensor."""
+        self._attr_unique_id = f"{entry_id}_rtsp_session_stats"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, f"{entry_id}_hub")},
+            name="物业宝 主站",
+            manufacturer="深圳家和云联",
+            model="物业宝 集成",
+        )
+
+    async def async_update(self) -> None:
+        """Read the counters kept by the RTSP session manager."""
+        manager = self.hass.data.get(DOMAIN, {}).get("video_manager")
+        if manager is None:
+            self._attr_native_value = 0
+            self._attr_extra_state_attributes = {
+                "串流服务": "未启动",
+                "活跃会话数": 0,
+                "订阅者数": 0,
+            }
+            return
+        stats = manager.stats()
+        self._attr_native_value = stats.get("active", 0)
+        self._attr_extra_state_attributes = {
+            "串流服务": "运行中",
+            "活跃会话数": stats.get("active"),
+            "订阅者数": stats.get("subscribers"),
+            "已出流会话数": stats.get("with_media"),
+            "可拉流设备数": stats.get("stream_addressable"),
+            "正在重建会话数": stats.get("restarting"),
+            "累计新建会话": stats.get("created"),
+            "累计看门狗重建": stats.get("rebuilds"),
+            "累计限流关闭": stats.get("rate_limited"),
+            "累计空闲关闭": stats.get("idle_closed"),
+            "累计拒绝订阅": stats.get("subscribe_denied"),
         }
 
 
