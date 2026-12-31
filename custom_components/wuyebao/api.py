@@ -89,6 +89,19 @@ class WuYeBaoClient:
         # Per-gate unlock outcome bookkeeping (last result / duration), read
         # by the lock entity attributes and by the doorbell auto-open flow.
         self._unlock_stats: dict[str, dict[str, Any]] = {}
+        # Aggregate door-action counters for the "门禁执行监测" diagnostics
+        # sensor: manual presses and doorbell auto-opens land in the same
+        # place so one entity answers "开门到底成功过几次、最近为什么失败".
+        self._door_stats: dict[str, Any] = {
+            "ok": 0,
+            "fail": 0,
+            "auto": 0,
+            "auto_fail": 0,
+            "token_refresh_fail": 0,
+            "duration_sum": 0.0,
+            "duration_n": 0,
+            "last": {},
+        }
         self._img_stats: dict[int, list[int]] = {}
         self._img_total_ok: int = 0
         self._img_total_fail: int = 0
@@ -1028,18 +1041,65 @@ class WuYeBaoClient:
         try:
             await self.refresh_sip_token()
         except Exception as err:  # noqa: BLE001 - best effort
+            self._door_stats["token_refresh_fail"] += 1
             _LOGGER.debug("SIP token refresh between unlock retries failed: %s", err)
 
     def _record_unlock(
         self, gate_key: str, ok: bool, attempts: int, started: float, error: str
     ) -> None:
         """Remember the outcome of the last unlock attempt for this gate."""
+        duration = round(time.monotonic() - started, 2)
         self._unlock_stats[gate_key] = {
             "ok": ok,
             "attempts": attempts,
-            "duration": round(time.monotonic() - started, 2),
+            "duration": duration,
             "time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime()),
             "error": error or None,
+        }
+        stats = self._door_stats
+        stats["ok" if ok else "fail"] += 1
+        stats["duration_sum"] += duration
+        stats["duration_n"] += 1
+        stats["last"] = {
+            "gate": self._gate_label(gate_key),
+            "ok": ok,
+            "attempts": attempts,
+            "duration": duration,
+            "time": self._unlock_stats[gate_key]["time"],
+            "error": error or None,
+        }
+
+    def note_auto_open(self, ok: bool) -> None:
+        """Record one doorbell-driven auto-open attempt (door poller)."""
+        self._door_stats["auto"] += 1
+        if not ok:
+            self._door_stats["auto_fail"] += 1
+
+    def _gate_label(self, gate_key: str) -> str:
+        """Best-effort human name for a ``type:deviceNumber`` key."""
+        number = gate_key.split(":", 1)[-1]
+        for gate in self.gates or []:
+            if str(gate.get("deviceNumber") or "") == number:
+                return str(gate.get("alias") or gate.get("name") or number)
+        return number
+
+    def door_stats(self) -> dict[str, Any]:
+        """Aggregate door-action counters (diagnostics)."""
+        stats = self._door_stats
+        ok = int(stats["ok"])
+        fail = int(stats["fail"])
+        total = ok + fail
+        n = int(stats["duration_n"])
+        return {
+            "total": total,
+            "ok": ok,
+            "fail": fail,
+            "success_rate": round(ok / total * 100, 1) if total else None,
+            "avg_duration": round(float(stats["duration_sum"]) / n, 2) if n else None,
+            "auto": int(stats["auto"]),
+            "auto_fail": int(stats["auto_fail"]),
+            "token_refresh_fail": int(stats["token_refresh_fail"]),
+            "last": dict(stats["last"]),
         }
 
     def unlock_stats(self, gate: dict[str, Any]) -> dict[str, Any]:

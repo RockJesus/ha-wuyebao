@@ -283,6 +283,7 @@ async def _visitor_call_poller(
                         ok = False
                         error = str(err)
                         _LOGGER.warning("Auto-open gate %s failed: %s", gid, err)
+                    client.note_auto_open(ok)
                     unlock = client.unlock_stats(gate)
                     hass.data[DOMAIN].setdefault("auto_open_stats", {})[gid] = {
                         "ok": ok,

@@ -52,6 +52,7 @@ async def async_setup_entry(
         WuYeBaoImageStatsSensor(client, entry.entry_id),
         WuYeBaoVisitorPollSensor(entry.entry_id),
         WuYeBaoStreamSessionSensor(entry.entry_id),
+        WuYeBaoDoorActivitySensor(client, entry.entry_id),
     ]
 
     # One stream-address sensor per gate device (mounted on the same device
@@ -403,6 +404,59 @@ class WuYeBaoVisitorPollSensor(SensorEntity):
             "上次存活时间": stats.get("saved_at"),
             "错误次数": stats.get("errors"),
             "最近错误": stats.get("last_error"),
+        }
+
+
+class WuYeBaoDoorActivitySensor(SensorEntity):
+    """Diagnostics sensor: door action results (manual + auto-open).
+
+    Primary value = door actions attempted since start. Attributes split
+    success/failure, average duration, the last action (gate + result +
+    attempts + error) and the auto-open / SIP-token-refresh failure counts,
+    so "门到底开开过没有、为什么没开" needs no log digging.
+    """
+
+    _attr_has_entity_name = True
+    _attr_name = "门禁执行监测"
+    _attr_icon = "mdi:door-open"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = "次"
+
+    def __init__(self, client: WuYeBaoClient, entry_id: str) -> None:
+        """Initialize the sensor."""
+        self._client = client
+        self._attr_unique_id = f"{entry_id}_door_activity_stats"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, f"{entry_id}_hub")},
+            name="物业宝 主站",
+            manufacturer="深圳家和云联",
+            model="物业宝 集成",
+        )
+
+    async def async_update(self) -> None:
+        """Read the aggregate door-action counters from the API client."""
+        stats = self._client.door_stats()
+        last = stats.get("last") or {}
+        self._attr_native_value = stats.get("total", 0)
+        self._attr_extra_state_attributes = {
+            "累计成功": stats.get("ok"),
+            "累计失败": stats.get("fail"),
+            "成功率": (
+                f"{stats['success_rate']}%" if stats.get("success_rate") is not None else None
+            ),
+            "平均耗时": stats.get("avg_duration"),
+            "最近开门门": last.get("gate"),
+            "最近开门结果": (
+                "成功" if last.get("ok") else ("失败" if last else None)
+            ),
+            "最近开门时间": last.get("time"),
+            "最近开门耗时": last.get("duration"),
+            "最近开门尝试次数": last.get("attempts"),
+            "最近开门错误": last.get("error"),
+            "自动开门次数": stats.get("auto"),
+            "自动开门失败": stats.get("auto_fail"),
+            "SIP令牌刷新失败": stats.get("token_refresh_fail"),
         }
 
 
