@@ -75,6 +75,13 @@ class WuYeBaoClient:
         # caches held by camera/image entities can detect an account or
         # community switch and drop stale pictures immediately.
         self.session_epoch: int = 0
+        # Image download failure bookkeeping: upstream OSS occasionally drops
+        # a face/visitor snapshot (HTTP error or connection reset). That is
+        # noise, not a fault, so failures are logged at debug level and
+        # summarised in at most one WARNING per hour.
+        self._img_fail_count: int = 0
+        self._img_fail_last_log: float = 0.0
+        self._img_fail_last_error: str = ""
 
         self.user_id: str | None = None
         self.owner_id: str | None = None
@@ -850,17 +857,39 @@ class WuYeBaoClient:
         return False
 
     async def download_image(self, url: str) -> bytes | None:
-        """Download image bytes from a URL."""
+        """Download image bytes from a URL.
+
+        Failure is not fatal: callers keep serving the last picture they had
+        cached. Upstream OSS drops a snapshot now and then, so failures are
+        logged at debug level and rolled up into one WARNING per hour to keep
+        the log clean while still being diagnosable.
+        """
         try:
             async with self._session.get(
                 url, timeout=aiohttp.ClientTimeout(total=15)
             ) as resp:
                 if resp.status == 200:
                     return await resp.read()
-                _LOGGER.warning("Image download failed: HTTP %s", resp.status)
+                self._note_image_failure(f"HTTP {resp.status}", url)
         except Exception as err:
-            _LOGGER.warning("Failed to download image %s: %s", url, err)
+            self._note_image_failure(f"{type(err).__name__}: {err}", url)
         return None
+
+    def _note_image_failure(self, reason: str, url: str) -> None:
+        """Count an image download failure; warn at most once per hour."""
+        self._img_fail_count += 1
+        self._img_fail_last_error = reason
+        _LOGGER.debug("Image download failed (%s): %s", reason, url)
+        now = time.monotonic()
+        if now - self._img_fail_last_log >= 3600:
+            _LOGGER.warning(
+                "Image download failed %s time(s) in the last period, last error: %s "
+                "(cached pictures are kept, this is usually upstream noise)",
+                self._img_fail_count,
+                reason,
+            )
+            self._img_fail_last_log = now
+            self._img_fail_count = 0
 
     async def open_door_sip(self, gate: dict[str, Any]) -> dict[str, Any]:
         """Open door via SIP MESSAGE."""
