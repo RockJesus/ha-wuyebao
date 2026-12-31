@@ -118,7 +118,7 @@ class WuYeBaoClient:
         self.binding_code: str | None = None
         self.unit_id: str | None = None
         self.owners: list[dict[str, Any]] = []
-        # Owner's flat number (e.g. "2702"), used for elevator call
+        # Owner's flat number (e.g. "1204"), used for elevator call
         # ("call_elevator" room) and 户户通 (RM indoor-unit URI).
         self.room: str | None = None
 
@@ -444,11 +444,11 @@ class WuYeBaoClient:
         return []
 
     def _resolve_room_from_binding(self) -> None:
-        """Auto-derive the owner's flat number (e.g. "2702") from bindingCode.
+        """Auto-derive the owner's flat number (e.g. "1204") from bindingCode.
 
         The binding code is the indoor-unit SIP number captured from the app:
             RM-<communityCode>-<areaCode>-<buildingCode>-<unitCode>-<floor>-<room>
-        e.g. RM-840-1-4-1-27-2  ->  floor 27, room 02  ->  "2702"
+        e.g. RM-840-1-4-1-12-4  ->  floor 12, room 04  ->  "1204"
 
         This replaces the old manual "房间号" field in the config flow: the
         room is now always fetched automatically after login, so elevator
@@ -1216,7 +1216,7 @@ class WuYeBaoClient:
         room is the owner's flat number configured in the config flow.
         """
         if not self.room:
-            raise WuYeBaoApiError("房间号未配置：请编辑集成配置填写房间号（如 2702）")
+            raise WuYeBaoApiError("房间号未配置：请编辑集成配置填写房间号（如 1204）")
 
         # Auto-refresh SIP token if expired
         if not self.sip_jwt or self._sip_token_expires < time.time() + 300:
@@ -1286,9 +1286,9 @@ class WuYeBaoClient:
         """Build the RM indoor-unit SIP URI for 户户通.
 
         App format (captured from pcap):
-            INVITE sip:RM-840-1-4-1-27-2@jhws.top;transport=tcp
+            INVITE sip:RM-840-1-4-1-12-4@jhws.top;transport=tcp
         RM-<communityCode>-<areaCode>-<buildingCode>-<unitCode>-<floor>-<room>
-        room "2702" -> floor 27, room 02 (leading zero trimmed: "2").
+        room "1204" -> floor 12, room 04 (leading zero trimmed: "2").
         """
         if not self.room or not gate:
             return None

@@ -229,8 +229,8 @@ class WuYeBaoSipClient:
 
         The app targets the same OD (outdoor/unit-door controller) URI used
         for unlocking, but with a different JSON body:
-            {"id":null,"type":"call_elevator","content":{"room":"2702"}}
-        room is the owner's flat number (e.g. 2702 = 27th floor, flat 02).
+            {"id":null,"type":"call_elevator","content":{"room":"1204"}}
+        room is the owner's flat number (e.g. 1204 = 12th floor, flat 04).
         """
         reg = self.register()
         if not reg.get("ok"):

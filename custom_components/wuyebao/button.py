@@ -222,7 +222,7 @@ class WuYeBaoElevatorButton(ButtonEntity):
 
     The app sends the request to the same OD URI used for unlocking the
     unit door, with body {"id":null,"type":"call_elevator",
-    "content":{"room":"2702"}} - room is the owner's flat number.
+    "content":{"room":"1204"}} - room is the owner's flat number.
     """
 
     _attr_has_entity_name = True

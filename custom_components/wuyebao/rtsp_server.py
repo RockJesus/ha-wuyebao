@@ -113,7 +113,7 @@ class VideoSessionManager:
         Any previous household session with the same key is stopped first so
         every button press is a fresh intercom call.  The established media
         session is stored under ``key`` and served by the RTSP server at
-        ``rtsp://127.0.0.1:8556/<key>`` (e.g. /rm-2702).
+        ``rtsp://127.0.0.1:8556/<key>`` (e.g. /rm-1204).
         """
         async with self._lock:
             old = self._sessions.pop(key, None)
