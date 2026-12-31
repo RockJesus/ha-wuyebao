@@ -398,6 +398,8 @@ class WuYeBaoVisitorPollSensor(SensorEntity):
             "最近呼叫时间": stats.get("last_event"),
             "最近呼叫门": stats.get("last_event_gate"),
             "重启补发次数": stats.get("recovered", 0),
+            "已存令牌数": stats.get("persisted", 0),
+            "上次存活时间": stats.get("saved_at"),
             "错误次数": stats.get("errors"),
             "最近错误": stats.get("last_error"),
         }

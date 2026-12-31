@@ -65,7 +65,7 @@ async def _hub_data_poller(
                 "call_records": client.get_calls(page=1, page_size=200),
             }
             results = await asyncio.gather(*tasks.values(), return_exceptions=True)
-            for key, res in zip(tasks, results):
+            for key, res in zip(tasks, results, strict=False):
                 if isinstance(res, Exception):
                     _LOGGER.debug("Hub data %s error: %s", key, res)
                 else:
@@ -135,6 +135,8 @@ async def _visitor_call_poller(
             "polls": 0,
             "events": 0,
             "recovered": 0,
+            "persisted": 0,
+            "saved_at": None,
             "errors": 0,
             "last_poll": None,
             "last_event": None,
@@ -142,6 +144,11 @@ async def _visitor_call_poller(
             "last_error": None,
         },
     )
+    stats["persisted"] = len(seen)
+    if saved_at:
+        stats["saved_at"] = time.strftime(
+            "%Y-%m-%d %H:%M:%S", time.localtime(saved_at)
+        )
     first_pass = True
     last_save = time.monotonic()
     while True:
@@ -300,6 +307,10 @@ async def _visitor_call_poller(
                     last_save = time.monotonic()
                     await store.async_save(
                         {"seen": seen, "saved_at": saved_at}
+                    )
+                    stats["persisted"] = len(seen)
+                    stats["saved_at"] = time.strftime(
+                        "%Y-%m-%d %H:%M:%S", time.localtime(saved_at)
                     )
                 except Exception as err:  # noqa: BLE001
                     _LOGGER.debug("Visitor seen store save failed: %s", err)
