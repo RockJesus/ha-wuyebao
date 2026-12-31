@@ -11,6 +11,10 @@ from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+import voluptuous as vol
+from homeassistant.core import ServiceCall, SupportsResponse
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers import entity_registry as er
 
@@ -327,6 +331,93 @@ async def _visitor_call_poller(
         await asyncio.sleep(CALL_POLL_INTERVAL)
 
 
+SERVICE_OPEN_DOOR = "open_door"
+
+OPEN_DOOR_SCHEMA = vol.Schema(
+    {
+        vol.Optional("gate"): cv.string,
+        vol.Optional("entry_id"): cv.string,
+    }
+)
+
+
+def _entry_clients(hass: HomeAssistant, entry_id: str | None) -> dict[str, Any]:
+    """Return {entry_id: client} for the loaded 物业宝 config entries."""
+    data = hass.data.get(DOMAIN, {})
+    return {
+        key: value
+        for key, value in data.items()
+        if isinstance(value, WuYeBaoClient)
+        and (entry_id is None or key == entry_id)
+    }
+
+
+def _pick_gate(gates: list[dict[str, Any]], needle: str) -> dict[str, Any]:
+    """Match a gate by id, device number or human name/alias."""
+    text = needle.strip()
+    for gate in gates:
+        if text == str(gate.get("id") or ""):
+            return gate
+    for gate in gates:
+        if text == str(gate.get("deviceNumber") or ""):
+            return gate
+    lowered = text.lower()
+    for gate in gates:
+        for key in ("alias", "name"):
+            if lowered == str(gate.get(key) or "").strip().lower():
+                return gate
+    matches = [
+        gate
+        for gate in gates
+        if lowered in str(gate.get("alias") or gate.get("name") or "").lower()
+    ]
+    if len(matches) == 1:
+        return matches[0]
+    raise ServiceValidationError(
+        f"找不到唯一的门禁：{needle}"
+        + (f"（匹配到 {len(matches)} 个）" if matches else "")
+    )
+
+
+async def _async_handle_open_door(call: ServiceCall) -> dict[str, Any]:
+    """Open a door by gate name / id, returning the SIP unlock result."""
+    needle = str(call.data.get("gate") or "").strip()
+    clients = _entry_clients(call.hass, call.data.get("entry_id"))
+    if not clients:
+        raise HomeAssistantError("物业宝集成未加载，无法开门")
+    if not needle:
+        raise ServiceValidationError("缺少参数 gate（门禁名称或 ID）")
+    last_error: Exception | None = None
+    for client in clients.values():
+        try:
+            gates = await client.ensure_gates()
+        except Exception as err:  # noqa: BLE001
+            last_error = err
+            continue
+        gate = _pick_gate(list(gates or []), needle)
+        result = await client.open_door_sip(gate)
+        return {
+            "gate": gate.get("alias") or gate.get("name") or needle,
+            "gate_id": str(gate.get("id") or ""),
+            "device_number": str(gate.get("deviceNumber") or ""),
+            "ok": True,
+            "result": result,
+        }
+    raise HomeAssistantError(f"获取门禁列表失败：{last_error}")
+
+
+async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
+    """Register the domain-level door service once per HA start."""
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_OPEN_DOOR,
+        _async_handle_open_door,
+        schema=OPEN_DOOR_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    return True
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up 物业宝 from a config entry."""
     hass.data.setdefault(DOMAIN, {})
@@ -421,6 +512,26 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             # Watchdog: rebuild monitor sessions whose RTP stream went silent
             # (gates stop pushing video after ~30s -> picture freezes).
             manager.start_watchdog()
+
+    # Door-action counters survive a restart (the "门禁执行监测" sensor and the
+    # per-lock "最近开门结果" attributes stay meaningful across reboots).
+    door_store: Store = Store(
+        hass, 1, f"{DOMAIN}.door_stats.{entry.entry_id}"
+    )
+    try:
+        saved_door = await door_store.async_load()
+    except Exception as err:  # noqa: BLE001 - never block setup on storage
+        _LOGGER.debug("Door stats load failed: %s", err)
+        saved_door = None
+    if saved_door:
+        client.restore_door_stats(saved_door)
+
+    def _persist_door_stats() -> None:
+        hass.async_create_task(
+            door_store.async_save(client.door_stats_snapshot())
+        )
+
+    client.set_persist_callback(_persist_door_stats)
 
     # Visitor auto-open: per-gate switch state (isolated per config entry so
     # multiple users never share state) + call poller.

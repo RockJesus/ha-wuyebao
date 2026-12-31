@@ -92,6 +92,9 @@ class WuYeBaoClient:
         # Aggregate door-action counters for the "门禁执行监测" diagnostics
         # sensor: manual presses and doorbell auto-opens land in the same
         # place so one entity answers "开门到底成功过几次、最近为什么失败".
+        # Optional persistence hook (set by __init__ so the counters survive a
+        # restart); called after every recorded door action.
+        self._persist_cb: Any = None
         self._door_stats: dict[str, Any] = {
             "ok": 0,
             "fail": 0,
@@ -1068,12 +1071,61 @@ class WuYeBaoClient:
             "time": self._unlock_stats[gate_key]["time"],
             "error": error or None,
         }
+        self._notify_persist()
+
+    def _notify_persist(self) -> None:
+        """Ask the owner of this client to persist the door counters."""
+        callback = self._persist_cb
+        if callback is None:
+            return
+        try:
+            callback()
+        except Exception as err:  # noqa: BLE001 - persistence must never break
+            _LOGGER.debug("Door stats persist callback failed: %s", err)
+
+    def set_persist_callback(self, callback: Any) -> None:
+        """Register a no-argument callback invoked after door counters change."""
+        self._persist_cb = callback
+
+    def door_stats_snapshot(self) -> dict[str, Any]:
+        """Serialisable snapshot of the door counters (for ``Store``)."""
+        return {
+            "counters": dict(self._door_stats),
+            "per_gate": {k: dict(v) for k, v in self._unlock_stats.items()},
+        }
+
+    def restore_door_stats(self, payload: dict[str, Any]) -> None:
+        """Restore counters saved by a previous run (best effort)."""
+        if not isinstance(payload, dict):
+            return
+        counters = payload.get("counters")
+        if isinstance(counters, dict):
+            for key in ("ok", "fail", "auto", "auto_fail", "token_refresh_fail",
+                        "duration_n"):
+                if isinstance(counters.get(key), int):
+                    self._door_stats[key] = counters[key]
+            if isinstance(counters.get("duration_sum"), (int, float)):
+                self._door_stats["duration_sum"] = float(counters["duration_sum"])
+            if isinstance(counters.get("last"), dict):
+                self._door_stats["last"] = dict(counters["last"])
+        per_gate = payload.get("per_gate")
+        if isinstance(per_gate, dict):
+            for key, value in per_gate.items():
+                if isinstance(value, dict):
+                    self._unlock_stats[str(key)] = dict(value)
+        if self._unlock_stats:
+            _LOGGER.info(
+                "Restored door stats: %s total, %s gates with history",
+                self._door_stats.get("ok", 0) + self._door_stats.get("fail", 0),
+                len(self._unlock_stats),
+            )
 
     def note_auto_open(self, ok: bool) -> None:
         """Record one doorbell-driven auto-open attempt (door poller)."""
         self._door_stats["auto"] += 1
         if not ok:
             self._door_stats["auto_fail"] += 1
+        self._notify_persist()
 
     def _gate_label(self, gate_key: str) -> str:
         """Best-effort human name for a ``type:deviceNumber`` key."""
