@@ -28,11 +28,16 @@ from .api import WuYeBaoClient
 
 _LOGGER = logging.getLogger(__name__)
 
-_PLACEHOLDER_PATH = Path(__file__).with_name("placeholder_visitor.png")
+_PLACEHOLDER_PATH = Path(__file__).with_name("placeholder_visitor.jpg")
 
 
 def _read_placeholder() -> bytes | None:
-    """Read the bundled "no visitor yet" picture (blocking, run in executor)."""
+    """Read the bundled "no visitor yet" picture (blocking, run in executor).
+
+    Ships as JPEG because HA's camera proxy always labels the response
+    ``image/jpeg``: a PNG payload under that header risks a decoding mismatch
+    in some clients.
+    """
     try:
         return _PLACEHOLDER_PATH.read_bytes()
     except OSError as err:  # pragma: no cover - only if the file is missing
