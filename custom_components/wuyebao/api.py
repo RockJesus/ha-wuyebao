@@ -24,6 +24,7 @@ from .const import (
     API_FACE_INFO,
     API_CONTENTS,
     CALLS_CACHE_TTL,
+    UNLOCK_RETRY_DELAYS,
     CONTENT_TYPE_CAROUSEL,
     DEFAULT_BASE_URL,
     DEFAULT_CLIENT_ID,
@@ -85,6 +86,9 @@ class WuYeBaoClient:
         # Rolling outcome counters for the diagnostics sensor:
         # {hour_index: [successes, failures]}, pruned to the current and the
         # previous hour so the sensor can report a 1-hour window.
+        # Per-gate unlock outcome bookkeeping (last result / duration), read
+        # by the lock entity attributes and by the doorbell auto-open flow.
+        self._unlock_stats: dict[str, dict[str, Any]] = {}
         self._img_stats: dict[int, list[int]] = {}
         self._img_total_ok: int = 0
         self._img_total_fail: int = 0
@@ -974,14 +978,74 @@ class WuYeBaoClient:
                 floor_code=floor_code,
             )
 
-        result = await asyncio.to_thread(_do_unlock)
-
-        if not result.get("ok"):
-            raise WuYeBaoApiError(
-                f"SIP unlock failed: status={result.get('status')} error={result.get('error', '')}"
+        gate_key = f"{device_type}:{device_number}"
+        started = time.monotonic()
+        attempts = 0
+        last_error = ""
+        # Dialect doors answer a SIP MESSAGE quickly, but the first MESSAGE
+        # right after a boot/reconnect can be dropped (registration still
+        # settling). Retry twice with backoff before surfacing an error, so a
+        # single lost packet does not look like a broken lock.
+        for delay in UNLOCK_RETRY_DELAYS:
+            if delay:
+                await asyncio.sleep(delay)
+            attempts += 1
+            try:
+                result = await asyncio.to_thread(_do_unlock)
+            except Exception as err:  # noqa: BLE001 - retried below
+                last_error = f"{type(err).__name__}: {err}"
+                _LOGGER.warning(
+                    "SIP unlock attempt %s/%s errored for %s: %s",
+                    attempts,
+                    len(UNLOCK_RETRY_DELAYS),
+                    device_number,
+                    last_error,
+                )
+                await self._async_refresh_sip_token_quietly()
+                continue
+            if result.get("ok"):
+                self._record_unlock(gate_key, True, attempts, started, "")
+                return result
+            last_error = (
+                f"status={result.get('status')} error={result.get('error', '')}"
             )
+            _LOGGER.warning(
+                "SIP unlock attempt %s/%s rejected for %s: %s",
+                attempts,
+                len(UNLOCK_RETRY_DELAYS),
+                device_number,
+                last_error,
+            )
+            await self._async_refresh_sip_token_quietly()
 
-        return result
+        self._record_unlock(gate_key, False, attempts, started, last_error)
+        raise WuYeBaoApiError(
+            f"SIP unlock failed after {attempts} attempts: {last_error}"
+        )
+
+    async def _async_refresh_sip_token_quietly(self) -> None:
+        """Best-effort SIP token refresh between unlock retries."""
+        try:
+            await self.refresh_sip_token()
+        except Exception as err:  # noqa: BLE001 - best effort
+            _LOGGER.debug("SIP token refresh between unlock retries failed: %s", err)
+
+    def _record_unlock(
+        self, gate_key: str, ok: bool, attempts: int, started: float, error: str
+    ) -> None:
+        """Remember the outcome of the last unlock attempt for this gate."""
+        self._unlock_stats[gate_key] = {
+            "ok": ok,
+            "attempts": attempts,
+            "duration": round(time.monotonic() - started, 2),
+            "time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime()),
+            "error": error or None,
+        }
+
+    def unlock_stats(self, gate: dict[str, Any]) -> dict[str, Any]:
+        """Last unlock result for ``gate`` (empty dict before the first try)."""
+        key = f"{gate.get('type') or 'outdoor'}:{gate.get('deviceNumber') or ''}"
+        return dict(self._unlock_stats.get(key, {}))
 
     async def start_monitor(self, gate: dict[str, Any]) -> dict[str, Any]:
         """Start monitoring by sending SIP MESSAGE."""

@@ -29,6 +29,10 @@ API_CALLS = "/api/call/{page}/{page_size}/grant/calls"
 # 26 camera entities + the 3s visitor poller + the hub poller share
 # one /api/call list fetch per TTL instead of ~70 requests/min.
 CALLS_CACHE_TTL = 5.0
+
+# SIP unlock retry backoff (seconds). First attempt is immediate; the two
+# extra attempts absorb a dropped MESSAGE right after boot/reconnect.
+UNLOCK_RETRY_DELAYS = (0.0, 1.5, 3.0)
 API_ALARMS = "/api/alarm/grant/alarms"
 API_REPAIRS = "/api/repair/repairs"
 API_INVITE_VISITORS = "/api/invitevisitor/grant/invitevisitors"

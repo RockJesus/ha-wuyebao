@@ -167,7 +167,18 @@ class WuYeBaoLock(LockEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return additional attributes."""
+        stats = self._client.unlock_stats(self._gate)
         return {
+            "最近开门结果": (
+                None
+                if not stats
+                else ("成功" if stats.get("ok") else f"失败（{stats.get('error')}）")
+            ),
+            "最近开门时间": stats.get("time"),
+            "最近开门耗时": (
+                f"{stats.get('duration')} 秒" if stats.get("duration") is not None else None
+            ),
+            "最近开门尝试次数": stats.get("attempts"),
             "device_id": self._gate.get("id"),
             "device_uid": self._gate.get("uid"),
             "device_type": self._gate.get("type"),
