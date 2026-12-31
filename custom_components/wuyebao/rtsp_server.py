@@ -65,6 +65,7 @@ class VideoSessionManager:
             "rebuilds": 0,
             "rate_limited": 0,
             "idle_closed": 0,
+            "teardown_closed": 0,
             "subscribe_denied": 0,
         }
 
@@ -90,6 +91,7 @@ class VideoSessionManager:
         sess = self._sessions.pop(gate_id, None)
         if sess is None:
             return
+        self._stats["teardown_closed"] += 1
         try:
             await asyncio.wait_for(asyncio.to_thread(sess.stop), 15.0)
         except Exception:

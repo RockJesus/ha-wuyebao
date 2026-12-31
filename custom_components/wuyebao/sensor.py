@@ -458,6 +458,7 @@ class WuYeBaoStreamSessionSensor(SensorEntity):
             "累计看门狗重建": stats.get("rebuilds"),
             "累计限流关闭": stats.get("rate_limited"),
             "累计空闲关闭": stats.get("idle_closed"),
+            "累计断开关闭": stats.get("teardown_closed"),
             "累计拒绝订阅": stats.get("subscribe_denied"),
         }
 
