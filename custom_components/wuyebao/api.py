@@ -89,6 +89,9 @@ class WuYeBaoClient:
         # Per-gate unlock outcome bookkeeping (last result / duration), read
         # by the lock entity attributes and by the doorbell auto-open flow.
         self._unlock_stats: dict[str, dict[str, Any]] = {}
+        # Lifetime per-gate counters, so a single flaky door can be spotted
+        # without digging through the logs.
+        self._gate_counters: dict[str, dict[str, int]] = {}
         # Aggregate door-action counters for the "门禁执行监测" diagnostics
         # sensor: manual presses and doorbell auto-opens land in the same
         # place so one entity answers "开门到底成功过几次、最近为什么失败".
@@ -1061,6 +1064,8 @@ class WuYeBaoClient:
         }
         stats = self._door_stats
         stats["ok" if ok else "fail"] += 1
+        counter = self._gate_counters.setdefault(gate_key, {"ok": 0, "fail": 0})
+        counter["ok" if ok else "fail"] += 1
         stats["duration_sum"] += duration
         stats["duration_n"] += 1
         stats["last"] = {
@@ -1092,6 +1097,7 @@ class WuYeBaoClient:
         return {
             "counters": dict(self._door_stats),
             "per_gate": {k: dict(v) for k, v in self._unlock_stats.items()},
+            "gate_counters": {k: dict(v) for k, v in self._gate_counters.items()},
         }
 
     def restore_door_stats(self, payload: dict[str, Any]) -> None:
@@ -1113,6 +1119,15 @@ class WuYeBaoClient:
             for key, value in per_gate.items():
                 if isinstance(value, dict):
                     self._unlock_stats[str(key)] = dict(value)
+        gate_counters = payload.get("gate_counters")
+        if isinstance(gate_counters, dict):
+            for key, value in gate_counters.items():
+                if not isinstance(value, dict):
+                    continue
+                ok_n = value.get("ok")
+                fail_n = value.get("fail")
+                if isinstance(ok_n, int) and isinstance(fail_n, int):
+                    self._gate_counters[str(key)] = {"ok": ok_n, "fail": fail_n}
         if self._unlock_stats:
             _LOGGER.info(
                 "Restored door stats: %s total, %s gates with history",
@@ -1152,7 +1167,33 @@ class WuYeBaoClient:
             "auto_fail": int(stats["auto_fail"]),
             "token_refresh_fail": int(stats["token_refresh_fail"]),
             "last": dict(stats["last"]),
+            "per_gate": self._per_gate_breakdown(),
         }
+
+    def _per_gate_breakdown(self) -> list[dict[str, Any]]:
+        """Per-gate success ratio, worst first (diagnostics)."""
+        rows: list[dict[str, Any]] = []
+        for key, counter in self._gate_counters.items():
+            ok_n = int(counter.get("ok", 0))
+            fail_n = int(counter.get("fail", 0))
+            total = ok_n + fail_n
+            if not total:
+                continue
+            last = self._unlock_stats.get(key, {})
+            rows.append(
+                {
+                    "gate": self._gate_label(key),
+                    "ok": ok_n,
+                    "fail": fail_n,
+                    "success_rate": round(ok_n / total * 100, 1),
+                    "last_result": "ok" if last.get("ok") else "fail",
+                    "last_time": last.get("time"),
+                    "last_attempts": last.get("attempts"),
+                    "last_error": last.get("error"),
+                }
+            )
+        rows.sort(key=lambda row: (row["success_rate"], -row["fail"]))
+        return rows
 
     def unlock_stats(self, gate: dict[str, Any]) -> dict[str, Any]:
         """Last unlock result for ``gate`` (empty dict before the first try)."""

@@ -395,14 +395,40 @@ async def _async_handle_open_door(call: ServiceCall) -> dict[str, Any]:
             last_error = err
             continue
         gate = _pick_gate(list(gates or []), needle)
-        result = await client.open_door_sip(gate)
-        return {
-            "gate": gate.get("alias") or gate.get("name") or needle,
+        label = str(gate.get("alias") or gate.get("name") or needle)
+        payload: dict[str, Any] = {
+            "gate": label,
             "gate_id": str(gate.get("id") or ""),
             "device_number": str(gate.get("deviceNumber") or ""),
-            "ok": True,
-            "result": result,
         }
+        try:
+            result = await client.open_door_sip(gate)
+        except Exception as err:  # noqa: BLE001 - reported through the response
+            # A door that refuses to open is a result, not a crashed service
+            # call: automations get ``ok: false`` plus the retry detail instead
+            # of an exception that aborts the whole script.
+            last = client.unlock_stats(gate)
+            payload.update(
+                {
+                    "ok": False,
+                    "attempts": last.get("attempts"),
+                    "duration": last.get("duration"),
+                    "error": str(err),
+                    "result": None,
+                }
+            )
+            return payload
+        last = client.unlock_stats(gate)
+        payload.update(
+            {
+                "ok": True,
+                "attempts": last.get("attempts"),
+                "duration": last.get("duration"),
+                "error": None,
+                "result": result,
+            }
+        )
+        return payload
     raise HomeAssistantError(f"获取门禁列表失败：{last_error}")
 
 
