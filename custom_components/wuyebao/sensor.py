@@ -459,6 +459,7 @@ class WuYeBaoDoorActivitySensor(SensorEntity):
             "SIP令牌刷新失败": stats.get("token_refresh_fail"),
             "按门统计": stats.get("per_gate") or [],
             "成功率最低的门": (stats.get("per_gate") or [{}])[0].get("gate"),
+            "连续失败的门": stats.get("failing_gates") or [],
         }
 
 

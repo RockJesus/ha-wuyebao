@@ -25,6 +25,7 @@ from .const import (
     API_CONTENTS,
     CALLS_CACHE_TTL,
     UNLOCK_RETRY_DELAYS,
+    FAILING_GATE_STREAK,
     CONTENT_TYPE_CAROUSEL,
     DEFAULT_BASE_URL,
     DEFAULT_CLIENT_ID,
@@ -1064,8 +1065,13 @@ class WuYeBaoClient:
         }
         stats = self._door_stats
         stats["ok" if ok else "fail"] += 1
-        counter = self._gate_counters.setdefault(gate_key, {"ok": 0, "fail": 0})
+        counter = self._gate_counters.setdefault(
+            gate_key, {"ok": 0, "fail": 0, "streak_fail": 0}
+        )
         counter["ok" if ok else "fail"] += 1
+        # Consecutive failures: a door that just failed twice in a row is far
+        # more interesting than one with a bad lifetime ratio.
+        counter["streak_fail"] = 0 if ok else int(counter.get("streak_fail", 0)) + 1
         stats["duration_sum"] += duration
         stats["duration_n"] += 1
         stats["last"] = {
@@ -1126,8 +1132,13 @@ class WuYeBaoClient:
                     continue
                 ok_n = value.get("ok")
                 fail_n = value.get("fail")
+                streak = value.get("streak_fail", 0)
                 if isinstance(ok_n, int) and isinstance(fail_n, int):
-                    self._gate_counters[str(key)] = {"ok": ok_n, "fail": fail_n}
+                    self._gate_counters[str(key)] = {
+                        "ok": ok_n,
+                        "fail": fail_n,
+                        "streak_fail": streak if isinstance(streak, int) else 0,
+                    }
         if self._unlock_stats:
             _LOGGER.info(
                 "Restored door stats: %s total, %s gates with history",
@@ -1168,6 +1179,11 @@ class WuYeBaoClient:
             "token_refresh_fail": int(stats["token_refresh_fail"]),
             "last": dict(stats["last"]),
             "per_gate": self._per_gate_breakdown(),
+            "failing_gates": [
+                row["gate"]
+                for row in self._per_gate_breakdown()
+                if int(row.get("streak_fail") or 0) >= FAILING_GATE_STREAK
+            ],
         }
 
     def _per_gate_breakdown(self) -> list[dict[str, Any]]:
@@ -1186,13 +1202,14 @@ class WuYeBaoClient:
                     "ok": ok_n,
                     "fail": fail_n,
                     "success_rate": round(ok_n / total * 100, 1),
+                    "streak_fail": int(counter.get("streak_fail", 0)),
                     "last_result": "ok" if last.get("ok") else "fail",
                     "last_time": last.get("time"),
                     "last_attempts": last.get("attempts"),
                     "last_error": last.get("error"),
                 }
             )
-        rows.sort(key=lambda row: (row["success_rate"], -row["fail"]))
+        rows.sort(key=lambda row: (-row["streak_fail"], row["success_rate"], -row["fail"]))
         return rows
 
     def unlock_stats(self, gate: dict[str, Any]) -> dict[str, Any]:

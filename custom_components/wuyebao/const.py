@@ -60,3 +60,6 @@ MISSED_CALL_MAX_AGE = 900
 # 心跳落盘间隔：saved_at 必须代表"上次还活着"的时间，否则长时间无呼叫后重启
 # 会被判定为停机过久而漏补发。令牌有变化时立即落盘。
 VISITOR_SEEN_SAVE_INTERVAL = 120
+
+# How many failures in a row make a gate worth flagging in diagnostics.
+FAILING_GATE_STREAK = 2
