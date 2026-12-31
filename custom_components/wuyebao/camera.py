@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from pathlib import Path
 from typing import Any
 
 from homeassistant.components.camera import (
@@ -26,6 +27,17 @@ from .const import DOMAIN
 from .api import WuYeBaoClient
 
 _LOGGER = logging.getLogger(__name__)
+
+_PLACEHOLDER_PATH = Path(__file__).with_name("placeholder_visitor.png")
+
+
+def _read_placeholder() -> bytes | None:
+    """Read the bundled "no visitor yet" picture (blocking, run in executor)."""
+    try:
+        return _PLACEHOLDER_PATH.read_bytes()
+    except OSError as err:  # pragma: no cover - only if the file is missing
+        _LOGGER.debug("Visitor placeholder image unavailable: %s", err)
+        return None
 
 # Keep strong references to backfill tasks so they are not garbage-collected.
 _BACKFILL_TASKS: list[asyncio.Task] = []
@@ -220,6 +232,10 @@ class WuYeBaoCamera(Camera):
         self._last_image_url: str | None = None
         # Session generation this cache belongs to (-1 = not yet synced).
         self._cache_epoch: int = -1
+        # Bundled placeholder shown before the gate's first visitor call, so
+        # an empty gate renders a friendly picture instead of an error.
+        self._placeholder: bytes | None = None
+        self._placeholder_loaded = False
 
         self._attr_unique_id = f"{entry_id}_camera_{self._gid}"
         self._attr_device_info = self._build_device_info(gate)
@@ -256,10 +272,24 @@ class WuYeBaoCamera(Camera):
         if epoch is not None:
             self._cache_epoch = epoch
 
+    async def _async_placeholder(self) -> bytes | None:
+        """Return the bundled "no visitor yet" picture (read once)."""
+        if not self._placeholder_loaded:
+            self._placeholder_loaded = True
+            self._placeholder = await self.hass.async_add_executor_job(
+                _read_placeholder
+            )
+        return self._placeholder
+
     async def async_camera_image(
         self, width: int | None = None, height: int | None = None
     ) -> bytes | None:
-        """Return the latest matched snapshot for this gate only."""
+        """Return the latest matched snapshot for this gate only.
+
+        A gate with no visitor call yet gets the bundled placeholder picture,
+        so the UI never renders a broken image; 最近访客时间 stays None to tell
+        "no call" apart from "download failed".
+        """
         epoch = getattr(self._client, "session_epoch", 0)
         if epoch != self._cache_epoch:
             self.clear_media_cache(epoch)
@@ -272,8 +302,8 @@ class WuYeBaoCamera(Camera):
                 url = info.get("url")
                 if not url:
                     # No snapshot URL in this gate's latest record: keep the
-                    # cached picture (or None) instead of download_image(None).
-                    return self._last_image if self._last_image else None
+                    # cached picture instead of download_image(None).
+                    return self._last_image or await self._async_placeholder()
                 # No new snapshot since last fetch: reuse the cached bytes
                 # instead of re-downloading the same image every poll.
                 if url and url == self._last_image_url and self._last_image:
@@ -286,7 +316,7 @@ class WuYeBaoCamera(Camera):
                 _LOGGER.warning("Camera %s: image download failed", self.name)
         except Exception as err:
             _LOGGER.warning("Camera %s: failed to get image: %s", self.name, err)
-        return None
+        return self._last_image or await self._async_placeholder()
 
 
 class WuYeBaoLiveCamera(Camera):
