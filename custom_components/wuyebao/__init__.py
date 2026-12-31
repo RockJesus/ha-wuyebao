@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -175,10 +176,30 @@ async def _visitor_call_poller(
                 _LOGGER.info("Visitor call at gate %s (own unit)", gid)
                 if auto_open_state.get(gid):
                     _LOGGER.info("Visitor call at gate %s -> auto open", gid)
+                    started = time.monotonic()
+                    ok = True
+                    error = ""
                     try:
                         await client.open_door_sip(gate)
                     except Exception as err:  # noqa: BLE001
+                        ok = False
+                        error = str(err)
                         _LOGGER.warning("Auto-open gate %s failed: %s", gid, err)
+                    unlock = client.unlock_stats(gate)
+                    hass.data[DOMAIN].setdefault("auto_open_stats", {})[gid] = {
+                        "ok": ok,
+                        "time": time.strftime(
+                            "%Y-%m-%d %H:%M:%S", time.localtime()
+                        ),
+                        "duration": round(time.monotonic() - started, 2),
+                        "attempts": unlock.get("attempts"),
+                        "error": error or unlock.get("error"),
+                    }
+                    switch = (
+                        hass.data[DOMAIN].get("auto_open_switches", {}).get(gid)
+                    )
+                    if switch is not None:
+                        switch.async_write_ha_state()
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - polling must never die

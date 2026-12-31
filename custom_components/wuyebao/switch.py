@@ -33,6 +33,16 @@ def _schedule_backfill(coro: Any) -> None:
 # Written by the switch entities, read by the call poller in __init__.py.
 AUTO_OPEN_KEY = "auto_open"
 
+# Auto-open outcome bookkeeping (per gate id):
+#   {gate_id: {"ok": bool, "time": str, "duration": float,
+#              "attempts": int|None, "error": str|None}}
+# Written by the visitor poller in __init__.py, read by the switch attributes.
+AUTO_OPEN_STATS_KEY = "auto_open_stats"
+
+# Live switch entities by gate id, so the poller can refresh attributes
+# immediately after an auto-open attempt instead of waiting for a poll.
+AUTO_OPEN_SWITCHES_KEY = "auto_open_switches"
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -56,6 +66,9 @@ async def async_setup_entry(
         WuYeBaoAutoOpenSwitch(client, entry.entry_id, gate, state) for gate in gates
     ]
     async_add_entities(entities)
+    hass.data[DOMAIN].setdefault(AUTO_OPEN_SWITCHES_KEY, {}).update(
+        {e.gate_id: e for e in entities}
+    )
 
     if not gates:
         # Transient API hiccup right after HA restart: retry later so the
@@ -179,9 +192,31 @@ class WuYeBaoAutoOpenSwitch(RestoreEntity, SwitchEntity):
         _LOGGER.info("Auto-open disabled for gate %s", self._gid)
 
     @property
+    def gate_id(self) -> str:
+        """Stable gate id (used by the poller to refresh attributes)."""
+        return self._gid
+
+    @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Return additional attributes."""
+        """Return additional attributes, including the last auto-open result."""
+        stats = (
+            self.hass.data.get(DOMAIN, {})
+            .get(AUTO_OPEN_STATS_KEY, {})
+            .get(self._gid, {})
+        )
         return {
+            "最近自动开门结果": (
+                None
+                if not stats
+                else ("成功" if stats.get("ok") else f"失败（{stats.get('error')}）")
+            ),
+            "最近自动开门时间": stats.get("time"),
+            "最近自动开门耗时": (
+                f"{stats.get('duration')} 秒"
+                if stats.get("duration") is not None
+                else None
+            ),
+            "最近自动开门尝试次数": stats.get("attempts"),
             "gate_id": self._gid,
             "device_number": self._gate.get("deviceNumber", ""),
             "gate_type": self._gate.get("type", ""),
