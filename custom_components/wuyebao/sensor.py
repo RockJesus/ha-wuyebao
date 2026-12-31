@@ -5,8 +5,9 @@ import asyncio
 import logging
 from typing import Any
 
-from homeassistant.components.sensor import SensorEntity
+from homeassistant.components.sensor import SensorEntity, SensorStateClass
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -48,6 +49,7 @@ async def async_setup_entry(
         WuYeBaoVisitorSensor(client, entry.entry_id),
         WuYeBaoNoticeSensor(client, entry.entry_id),
         WuYeBaoAlarmSensor(client, entry.entry_id),
+        WuYeBaoImageStatsSensor(client, entry.entry_id),
     ]
 
     # One stream-address sensor per gate device (mounted on the same device
@@ -358,6 +360,47 @@ class _WuYeBaoHubSensor(SensorEntity):
 
     def _attrs_from(self, data: Any) -> dict[str, Any]:
         return {}
+
+
+class WuYeBaoImageStatsSensor(SensorEntity):
+    """Diagnostics sensor: image download health over the last hour.
+
+    Upstream OSS occasionally drops a face/visitor snapshot; a climbing
+    failure count with a recent ``最近失败时间`` means the upstream image CDN is
+    degraded, while the value staying at 0 means picture downloads are healthy.
+    Primary value = failures in the last hour.
+    """
+
+    _attr_has_entity_name = True
+    _attr_name = "图片下载失败（1小时）"
+    _attr_icon = "mdi:image-broken-variant"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_native_unit_of_measurement = "次"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, client: WuYeBaoClient, entry_id: str) -> None:
+        """Initialize the sensor."""
+        self._client = client
+        self._attr_unique_id = f"{entry_id}_image_download_stats"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, f"{entry_id}_hub")},
+            name="物业宝 主站",
+            manufacturer="深圳家和云联",
+            model="物业宝 集成",
+        )
+
+    async def async_update(self) -> None:
+        """Read the counters kept by the API client."""
+        stats = self._client.image_download_stats()
+        self._attr_native_value = stats["fail_1h"]
+        self._attr_extra_state_attributes = {
+            "成功_1小时": stats["ok_1h"],
+            "失败_1小时": stats["fail_1h"],
+            "累计成功": stats["ok_total"],
+            "累计失败": stats["fail_total"],
+            "最近错误": stats["last_error"],
+            "最近失败时间": stats["last_failure"],
+        }
 
 
 class WuYeBaoRepairSensor(_WuYeBaoHubSensor):

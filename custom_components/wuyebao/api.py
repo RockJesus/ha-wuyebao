@@ -82,6 +82,13 @@ class WuYeBaoClient:
         self._img_fail_count: int = 0
         self._img_fail_last_log: float = 0.0
         self._img_fail_last_error: str = ""
+        # Rolling outcome counters for the diagnostics sensor:
+        # {hour_index: [successes, failures]}, pruned to the current and the
+        # previous hour so the sensor can report a 1-hour window.
+        self._img_stats: dict[int, list[int]] = {}
+        self._img_total_ok: int = 0
+        self._img_total_fail: int = 0
+        self._img_last_failure: float = 0.0
 
         self.user_id: str | None = None
         self.owner_id: str | None = None
@@ -869,16 +876,52 @@ class WuYeBaoClient:
                 url, timeout=aiohttp.ClientTimeout(total=15)
             ) as resp:
                 if resp.status == 200:
-                    return await resp.read()
+                    data = await resp.read()
+                    self._bump_image_stat(True)
+                    return data
                 self._note_image_failure(f"HTTP {resp.status}", url)
         except Exception as err:
             self._note_image_failure(f"{type(err).__name__}: {err}", url)
         return None
 
+    def _bump_image_stat(self, ok: bool) -> None:
+        """Record one image download outcome in the hourly buckets."""
+        hour = int(time.time() // 3600)
+        bucket = self._img_stats.setdefault(hour, [0, 0])
+        bucket[0 if ok else 1] += 1
+        if ok:
+            self._img_total_ok += 1
+        else:
+            self._img_total_fail += 1
+        # Keep only the current and previous hour.
+        for stale in [h for h in self._img_stats if h < hour - 1]:
+            self._img_stats.pop(stale, None)
+
+    def image_download_stats(self) -> dict[str, Any]:
+        """Return image download health counters (last 1 hour + totals)."""
+        hour = int(time.time() // 3600)
+        cur = self._img_stats.get(hour, [0, 0])
+        prev = self._img_stats.get(hour - 1, [0, 0])
+        last_fail = None
+        if self._img_last_failure:
+            last_fail = time.strftime(
+                "%Y-%m-%d %H:%M:%S", time.localtime(self._img_last_failure)
+            )
+        return {
+            "ok_1h": cur[0] + prev[0],
+            "fail_1h": cur[1] + prev[1],
+            "ok_total": self._img_total_ok,
+            "fail_total": self._img_total_fail,
+            "last_error": self._img_fail_last_error or None,
+            "last_failure": last_fail,
+        }
+
     def _note_image_failure(self, reason: str, url: str) -> None:
         """Count an image download failure; warn at most once per hour."""
         self._img_fail_count += 1
         self._img_fail_last_error = reason
+        self._img_last_failure = time.time()
+        self._bump_image_stat(False)
         _LOGGER.debug("Image download failed (%s): %s", reason, url)
         now = time.monotonic()
         if now - self._img_fail_last_log >= 3600:
