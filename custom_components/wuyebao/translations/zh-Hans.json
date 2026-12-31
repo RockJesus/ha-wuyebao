@@ -18,5 +18,21 @@
     "abort": {
       "already_configured": "该账号已配置"
     }
+  },
+  "services": {
+    "open_door": {
+      "name": "开门",
+      "description": "按门禁名称 / ID / 设备号打开指定的门（走 SIP，含内置重试），可返回执行结果。",
+      "fields": {
+        "gate": {
+          "name": "门禁",
+          "description": "门禁名称（如「小区门」「单元门」）、门禁 ID 或设备号"
+        },
+        "entry_id": {
+          "name": "配置项",
+          "description": "配置了多个物业宝账号时指定配置项 ID（可选）"
+        }
+      }
+    }
   }
 }

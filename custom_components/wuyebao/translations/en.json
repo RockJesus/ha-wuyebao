@@ -18,5 +18,21 @@
     "abort": {
       "already_configured": "This account is already configured"
     }
+  },
+  "services": {
+    "open_door": {
+      "name": "Open door",
+      "description": "Open a gate by name / id / device number via SIP (built-in retries). Returns the unlock result.",
+      "fields": {
+        "gate": {
+          "name": "Gate",
+          "description": "Gate name (e.g. \"South gate\"), gate id or device number"
+        },
+        "entry_id": {
+          "name": "Config entry",
+          "description": "Config entry id when several accounts are configured (optional)"
+        }
+      }
+    }
   }
 }
