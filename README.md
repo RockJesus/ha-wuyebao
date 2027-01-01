@@ -51,6 +51,7 @@ This integration is part of the **HACS default catalog**: in HACS → Integratio
 - ✅ 诊断传感器「访客呼叫监测」：事件数 + 轮询次数/最近轮询时间/最近呼叫门/重启补发次数/错误次数，一个实体看清"按铃为什么没触发"（含 `已存令牌数`、`上次存活时间`、`重启补发次数`）
 - ✅ **重启不丢呼叫**：已见呼叫令牌落盘，HA 重启（停机 ≤15 分钟）后到达的呼叫会以 `recovered: true` 补发一次事件
 - ✅ 诊断传感器「串流会话监测」：当前活跃 RTSP 会话数 + 订阅者数/已出流会话/累计新建/看门狗重建/限流与空闲关闭/客户端断开关闭，用于排查"监控卡住"和会话泄漏
+- ✅ **未恢复事故可直接驱动自动化**：`未恢复事故` / `未恢复事故数` + 每条的 `已持续分钟`，附现成可粘的提醒自动化（见下）
 - ✅ **事故是否恢复、坏了多久**：每条「开门事故」都带 `恢复时间` / `状态` / `持续分钟`，能看出是自愈的还是还在坏
 - ✅ **成功率退化预警**：门没坏透、也没长期不动，但成功率掉到 80% 以下（满 5 次）就会被列出来——比「连续失败」更早一步
 - ✅ **自动开门失败率告警**：样本满 4 次且失败率过半时，「集成健康度」会直接点亮——这条链路没人值守，出问题得主动喊
@@ -339,3 +340,33 @@ wuyebao-ha/
 ## License
 
 MIT License
+
+## 开门事故提醒（可选）
+
+一把门连续开门失败、且之后一直没有成功时，可以主动提醒。实体：`sensor.wu_ye_bao_zhu_zhan_men_jin_zhi_xing_jian_ce`。
+
+属性 `未恢复事故` 每行含 `门` / `开始` / `结束` / `次数` / `提示` / `已持续分钟`，下面这段在"未恢复超过 10 分钟"时推送到手机（把 `notify.mobile_app_xxx` 换成你自己的服务）：
+
+```yaml
+automation:
+  - alias: 物业宝 开门事故未恢复提醒
+    trigger:
+      - platform: template
+        value_template: >-
+          {{ state_attr('sensor.wu_ye_bao_zhu_zhan_men_jin_zhi_xing_jian_ce',
+                        '未恢复事故数') | int(0) > 0 }}
+        for: "00:10:00"
+    action:
+      - service: notify.mobile_app_xxx
+        data:
+          title: 门禁可能有问题
+          message: >-
+            {% set rows = state_attr('sensor.wu_ye_bao_zhu_zhan_men_jin_zhi_xing_jian_ce',
+                                     '未恢复事故') or [] %}
+            {% for r in rows[:3] %}
+            {{ r['门'] }}：自 {{ r['开始'][11:16] }} 起连续失败 {{ r['次数'] }} 次，
+            已 {{ r['已持续分钟'] }} 分钟未恢复（{{ r['提示'] or '未知原因' }}）
+            {% endfor %}
+```
+
+想看是哪把门坏、坏了多久，直接看门禁执行监测的 `开门事故` 属性。

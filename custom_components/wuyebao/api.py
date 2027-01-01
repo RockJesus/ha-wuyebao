@@ -155,7 +155,10 @@ def _parse_stamp(text: Any) -> float | None:
 
 
 def _door_incidents(
-    history: list[dict[str, Any]], gap_seconds: int, limit: int
+    history: list[dict[str, Any]],
+    gap_seconds: int,
+    limit: int,
+    now: float | None = None,
 ) -> list[dict[str, Any]]:
     """Group consecutive failures of the same door into incidents.
 
@@ -239,8 +242,15 @@ def _door_incidents(
         row["状态"] = "已恢复" if recovered else "未恢复"
         if recovered and start is not None:
             row["持续分钟"] = round((recovered[0] - start) / 60, 1)
+            row["已持续分钟"] = None
         else:
             row["持续分钟"] = None
+            # Still broken: "how long has it been broken" is what an
+            # automation needs to decide whether to bother anyone.
+            if now is not None and start is not None and now > start:
+                row["已持续分钟"] = round((now - start) / 60, 1)
+            else:
+                row["已持续分钟"] = None
         row.pop("_start", None)
         row.pop("_end", None)
         incidents.append(row)
@@ -1676,7 +1686,10 @@ class WuYeBaoClient:
             "by_trigger": _trigger_rows(self._trigger_counters),
             "history": [dict(row) for row in reversed(self._unlock_history)],
             "incidents": _door_incidents(
-                self._unlock_history, INCIDENT_GAP_SECONDS, INCIDENT_LIMIT
+                self._unlock_history,
+                INCIDENT_GAP_SECONDS,
+                INCIDENT_LIMIT,
+                time.time(),
             ),
             "stale_gates": _stale_gate_rows(
                 self.gates or [], self._gate_counters, time.time(), STALE_GATE_DAYS

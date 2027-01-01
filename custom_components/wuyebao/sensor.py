@@ -467,6 +467,18 @@ class WuYeBaoDoorActivitySensor(SensorEntity):
             "记录条数": len(stats.get("history") or []),
             "开门事故": stats.get("incidents") or [],
             "事故数": len(stats.get("incidents") or []),
+            "未恢复事故": [
+                row
+                for row in (stats.get("incidents") or [])
+                if row.get("状态") == "未恢复"
+            ],
+            "未恢复事故数": len(
+                [
+                    row
+                    for row in (stats.get("incidents") or [])
+                    if row.get("状态") == "未恢复"
+                ]
+            ),
             "成功率偏低的门": stats.get("degrading_gates") or [],
             "成功率偏低门数": len(stats.get("degrading_gates") or []),
             "按来源统计": stats.get("by_trigger") or [],
