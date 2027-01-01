@@ -92,6 +92,38 @@ def _stale_gate_rows(
     return rows
 
 
+def _unlock_error_hint(error: str | None) -> str:
+    """Turn a raw unlock error into one plain-language conclusion.
+
+    The raw text is kept in ``error`` for log digging; automations usually
+    only want to know which of a handful of things went wrong, so they can
+    pick a message. Unknown shapes fall back to a neutral wording instead of
+    inventing a cause.
+    """
+    text = (error or "").strip()
+    if not text:
+        return ""
+    lowered = text.lower()
+    if "missing required fields" in lowered:
+        return "缺少门禁参数（设备号或账号信息不全）"
+    if "sip jwt not available" in lowered:
+        return "SIP 令牌不可用（请重新登录集成）"
+    if "failed to refresh sip token" in lowered:
+        return "SIP 令牌刷新失败（网络或登录态异常）"
+    if "timed out" in lowered or "timeout" in lowered or "timedout" in lowered:
+        return "门禁无响应（超时）"
+    if "connection" in lowered or "network" in lowered or "unreachable" in lowered:
+        return "网络连接失败（门禁或服务器不可达）"
+    for code in ("401", "403"):
+        if f"status={code}" in lowered or f"status: {code}" in lowered:
+            return "门禁拒绝（令牌无效或已过期）"
+    if "status=500" in lowered or "status: 500" in lowered:
+        return "门禁服务端异常（500）"
+    if "status=" in lowered or "status: " in lowered:
+        return "门禁拒绝（返回非成功状态）"
+    return "未知错误，详见 error"
+
+
 def _gate_location(gate: dict[str, Any]) -> dict[str, Any]:
     """Human-readable gate position from the community/building codes.
 

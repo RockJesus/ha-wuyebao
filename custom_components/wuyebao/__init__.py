@@ -27,7 +27,7 @@ from .const import (
     VISITOR_SEEN_SAVE_INTERVAL,
     VISITOR_SEEN_STORAGE_VERSION,
 )
-from .api import WuYeBaoClient, _gate_location
+from .api import WuYeBaoClient, _gate_location, _unlock_error_hint
 from .rtsp_server import RtspServer, VideoSessionManager
 
 _LOGGER = logging.getLogger(__name__)
@@ -419,6 +419,7 @@ async def _async_handle_open_door(call: ServiceCall) -> dict[str, Any]:
                     "attempts": last.get("attempts"),
                     "duration": last.get("duration"),
                     "error": str(err),
+                    "error_hint": _unlock_error_hint(str(err)),
                     "result": None,
                 }
             )
@@ -430,6 +431,7 @@ async def _async_handle_open_door(call: ServiceCall) -> dict[str, Any]:
                 "attempts": last.get("attempts"),
                 "duration": last.get("duration"),
                 "error": None,
+                "error_hint": None,
                 "result": result,
             }
         )
