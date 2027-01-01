@@ -92,6 +92,60 @@ def _stale_gate_rows(
     return rows
 
 
+def _health_issues(
+    doors: dict[str, Any] | None,
+    images: dict[str, Any] | None,
+    sessions: dict[str, Any] | None,
+    visitor: dict[str, Any] | None,
+) -> list[dict[str, str]]:
+    """Collect the abnormal items the diagnostics sensors already measure.
+
+    Each subsystem contributes only signals that are unambiguously bad, so the
+    overview stays quiet in normal use: a door that failed twice in a row, a
+    door nobody opened successfully for a week, image downloads failing within
+    the last hour, a visitor poller sitting on an error, or RTSP sessions being
+    rate-limited. Missing/disabled subsystems contribute nothing.
+    """
+    issues: list[dict[str, str]] = []
+    doors = doors or {}
+    failing = doors.get("failing_gates") or []
+    if failing:
+        issues.append({"项目": "门禁连续失败", "详情": "、".join(str(x) for x in failing)})
+    stale = doors.get("stale_gates") or []
+    if stale:
+        detail = "、".join(
+            f"{row.get('gate')}（{row.get('reason')}）" for row in stale[:5]
+        )
+        issues.append({"项目": "门禁长期未成功", "详情": detail})
+    images = images or {}
+    if int(images.get("fail_1h") or 0) > 0:
+        issues.append(
+            {
+                "项目": "图片下载失败",
+                "详情": f"近1小时 {images.get('fail_1h')} 次，最近错误：{images.get('last_error')}",
+            }
+        )
+    visitor = visitor or {}
+    if visitor.get("last_error"):
+        issues.append({"项目": "访客轮询出错", "详情": str(visitor.get("last_error"))})
+    sessions = sessions or {}
+    if int(sessions.get("rate_limited") or 0) > 0:
+        issues.append(
+            {
+                "项目": "串流被限流",
+                "详情": f"累计限流关闭 {sessions.get('rate_limited')} 次",
+            }
+        )
+    if int(sessions.get("restarting") or 0) > 0:
+        issues.append(
+            {
+                "项目": "串流会话重建中",
+                "详情": f"当前 {sessions.get('restarting')} 个会话在重建",
+            }
+        )
+    return issues
+
+
 class WuYeBaoClient:
     """API client for 物业宝."""
 

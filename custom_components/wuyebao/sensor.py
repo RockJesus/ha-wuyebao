@@ -13,7 +13,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
-from .api import WuYeBaoClient
+from .api import WuYeBaoClient, _health_issues
 from .rtsp_server import RTSP_PORT
 
 _LOGGER = logging.getLogger(__name__)
@@ -53,6 +53,7 @@ async def async_setup_entry(
         WuYeBaoVisitorPollSensor(entry.entry_id),
         WuYeBaoStreamSessionSensor(entry.entry_id),
         WuYeBaoDoorActivitySensor(client, entry.entry_id),
+        WuYeBaoHealthOverviewSensor(client, entry.entry_id),
     ]
 
     # One stream-address sensor per gate device (mounted on the same device
@@ -462,6 +463,61 @@ class WuYeBaoDoorActivitySensor(SensorEntity):
             "连续失败的门": stats.get("failing_gates") or [],
             "长期未成功的门": stats.get("stale_gates") or [],
             "长期未成功门数": len(stats.get("stale_gates") or []),
+        }
+
+
+class WuYeBaoHealthOverviewSensor(SensorEntity):
+    """Diagnostics sensor: one number telling whether anything needs a look.
+
+    Primary value = number of abnormal items across the other diagnostics
+    (door failures/streaks, stale doors, image download failures, visitor
+    poller errors, RTSP rate-limiting). 0 means everything looks normal;
+    attributes list the items themselves so the dashboard needs a single
+    entity instead of four.
+    """
+
+    _attr_has_entity_name = True
+    _attr_name = "集成健康度"
+    _attr_icon = "mdi:shield-check"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = "项"
+
+    def __init__(self, client: WuYeBaoClient, entry_id: str) -> None:
+        """Initialize the sensor."""
+        self._client = client
+        self._attr_unique_id = f"{entry_id}_health_overview"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, f"{entry_id}_hub")},
+            name="物业宝 主站",
+            manufacturer="深圳家和云联",
+            model="物业宝 集成",
+        )
+
+    async def async_update(self) -> None:
+        """Aggregate the other diagnostics into a single issue count."""
+        manager = self.hass.data.get(DOMAIN, {}).get("video_manager")
+        sessions = manager.stats() if manager is not None else None
+        visitor = self.hass.data.get(DOMAIN, {}).get("visitor_poll_stats", {})
+        issues = _health_issues(
+            self._client.door_stats(),
+            self._client.image_download_stats(),
+            sessions,
+            visitor,
+        )
+        self._attr_native_value = len(issues)
+        self._attr_extra_state_attributes = {
+            "状态": "正常" if not issues else "需关注",
+            "异常项": issues,
+            "异常项数": len(issues),
+            "检查项": [
+                "门禁连续失败",
+                "门禁长期未成功",
+                "图片下载失败",
+                "访客轮询出错",
+                "串流被限流",
+                "串流会话重建中",
+            ],
         }
 
 
