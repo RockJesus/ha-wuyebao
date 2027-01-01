@@ -27,6 +27,7 @@ from .const import (
     UNLOCK_RETRY_DELAYS,
     FAILING_GATE_STREAK,
     STALE_GATE_DAYS,
+    UNLOCK_HISTORY_LIMIT,
     CONTENT_TYPE_CAROUSEL,
     DEFAULT_BASE_URL,
     DEFAULT_CLIENT_ID,
@@ -90,6 +91,29 @@ def _stale_gate_rows(
         )
     rows.sort(key=lambda row: (-(row["days_since_ok"] or 9999), -row["fail"]))
     return rows
+
+
+def _history_entry(
+    gate_label: str, ok: bool, attempts: int, duration: float, when: str, error: str
+) -> dict[str, Any]:
+    """One row of the recent-unlock ring buffer."""
+    return {
+        "时间": when,
+        "门": gate_label,
+        "结果": "成功" if ok else "失败",
+        "提示": _unlock_error_hint(error) or None,
+        "耗时": duration,
+        "尝试次数": attempts,
+    }
+
+
+def _trim_history(
+    history: list[dict[str, Any]], limit: int
+) -> list[dict[str, Any]]:
+    """Keep only the newest ``limit`` rows (oldest dropped first)."""
+    if limit <= 0:
+        return []
+    return history[-limit:]
 
 
 def _unlock_error_hint(error: str | None) -> str:
@@ -255,6 +279,8 @@ class WuYeBaoClient:
         # Lifetime per-gate counters, so a single flaky door can be spotted
         # without digging through the logs.
         self._gate_counters: dict[str, dict[str, int]] = {}
+        # Ring buffer of the most recent unlock outcomes (newest last).
+        self._unlock_history: list[dict[str, Any]] = []
         # Aggregate door-action counters for the "门禁执行监测" diagnostics
         # sensor: manual presses and doorbell auto-opens land in the same
         # place so one entity answers "开门到底成功过几次、最近为什么失败".
@@ -1246,6 +1272,19 @@ class WuYeBaoClient:
             "time": self._unlock_stats[gate_key]["time"],
             "error": error or None,
         }
+        self._unlock_history.append(
+            _history_entry(
+                self._gate_label(gate_key),
+                ok,
+                attempts,
+                duration,
+                self._unlock_stats[gate_key]["time"],
+                error,
+            )
+        )
+        self._unlock_history = _trim_history(
+            self._unlock_history, UNLOCK_HISTORY_LIMIT
+        )
         self._notify_persist()
 
     def _notify_persist(self) -> None:
@@ -1268,6 +1307,7 @@ class WuYeBaoClient:
             "counters": dict(self._door_stats),
             "per_gate": {k: dict(v) for k, v in self._unlock_stats.items()},
             "gate_counters": {k: dict(v) for k, v in self._gate_counters.items()},
+            "history": [dict(row) for row in self._unlock_history],
         }
 
     def restore_door_stats(self, payload: dict[str, Any]) -> None:
@@ -1289,6 +1329,12 @@ class WuYeBaoClient:
             for key, value in per_gate.items():
                 if isinstance(value, dict):
                     self._unlock_stats[str(key)] = dict(value)
+        history = payload.get("history")
+        if isinstance(history, list):
+            self._unlock_history = _trim_history(
+                [dict(row) for row in history if isinstance(row, dict)],
+                UNLOCK_HISTORY_LIMIT,
+            )
         gate_counters = payload.get("gate_counters")
         if isinstance(gate_counters, dict):
             for key, value in gate_counters.items():
@@ -1347,6 +1393,7 @@ class WuYeBaoClient:
             "token_refresh_fail": int(stats["token_refresh_fail"]),
             "last": dict(stats["last"]),
             "per_gate": self._per_gate_breakdown(),
+            "history": [dict(row) for row in reversed(self._unlock_history)],
             "stale_gates": _stale_gate_rows(
                 self.gates or [], self._gate_counters, time.time(), STALE_GATE_DAYS
             ),

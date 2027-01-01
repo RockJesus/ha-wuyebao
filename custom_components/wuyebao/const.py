@@ -66,3 +66,6 @@ FAILING_GATE_STREAK = 2
 
 # A door with no successful unlock for this many days is flagged as stale.
 STALE_GATE_DAYS = 7
+
+# How many recent unlock outcomes to keep (ring buffer, newest last).
+UNLOCK_HISTORY_LIMIT = 20
