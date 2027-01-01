@@ -34,6 +34,7 @@ from .const import (
     AUTO_OPEN_FAIL_RATE_ALARM,
     DEGRADING_GATE_RATE,
     DEGRADING_MIN_SAMPLES,
+    UNLOCK_MIN_INTERVAL,
     CONTENT_TYPE_CAROUSEL,
     DEFAULT_BASE_URL,
     DEFAULT_CLIENT_ID,
@@ -324,6 +325,21 @@ def _trim_history(
     return history[-limit:]
 
 
+def _should_suppress(
+    last_ok: float | None, now: float, interval: float
+) -> bool:
+    """True when a door was opened so recently that a repeat is noise.
+
+    Guards against a jittering automation asking for the same door ten times
+    a minute: the door is already open, and the gate controller starts
+    rate-limiting. Only *successful* unlocks start the window, so a failed
+    attempt can be retried immediately.
+    """
+    if last_ok is None or interval <= 0:
+        return False
+    return (now - last_ok) < interval
+
+
 def _unlock_error_hint(error: str | None) -> str:
     """Turn a raw unlock error into one plain-language conclusion.
 
@@ -336,6 +352,8 @@ def _unlock_error_hint(error: str | None) -> str:
     if not text:
         return ""
     lowered = text.lower()
+    if "suppressed" in lowered:
+        return "重复请求被忽略（同一门开门成功后短时间内只开一次）"
     if "missing required fields" in lowered:
         return "缺少门禁参数（设备号或账号信息不全）"
     if "sip jwt not available" in lowered:
@@ -552,10 +570,13 @@ class WuYeBaoClient:
             "auto": 0,
             "auto_fail": 0,
             "token_refresh_fail": 0,
+            "suppressed": 0,
             "duration_sum": 0.0,
             "duration_n": 0,
             "last": {},
         }
+        # Last successful unlock per gate (monotonic), for the cooldown.
+        self._last_ok_ts: dict[str, float] = {}
         self._img_stats: dict[int, list[int]] = {}
         self._img_total_ok: int = 0
         self._img_total_fail: int = 0
@@ -1414,6 +1435,19 @@ class WuYeBaoClient:
         重试按钮); it is kept on every history row so failures can be split by
         source later.
         """
+        gate_key = f"{gate.get('type') or 'outdoor'}:{gate.get('deviceNumber') or ''}"
+        if _should_suppress(
+            self._last_ok_ts.get(gate_key), time.monotonic(), UNLOCK_MIN_INTERVAL
+        ):
+            self._door_stats["suppressed"] += 1
+            self._notify_persist()
+            _LOGGER.info(
+                "Unlock for %s suppressed (%ss cooldown, trigger=%s)",
+                gate.get("deviceNumber"),
+                UNLOCK_MIN_INTERVAL,
+                trigger,
+            )
+            raise WuYeBaoApiError("unlock suppressed: requested too soon after a success")
         # Auto-refresh SIP token if expired
         if not self.sip_jwt or self._sip_token_expires < time.time() + 300:
             try:
@@ -1479,6 +1513,9 @@ class WuYeBaoClient:
                 continue
             if result.get("ok"):
                 self._record_unlock(gate_key, True, attempts, started, "", trigger)
+                # Only a successful unlock starts the cooldown window; a
+                # failed attempt must stay retryable immediately.
+                self._last_ok_ts[gate_key] = time.monotonic()
                 return result
             last_error = (
                 f"status={result.get('status')} error={result.get('error', '')}"
@@ -1598,7 +1635,7 @@ class WuYeBaoClient:
         counters = payload.get("counters")
         if isinstance(counters, dict):
             for key in ("ok", "fail", "auto", "auto_fail", "token_refresh_fail",
-                        "duration_n"):
+                        "suppressed", "duration_n"):
                 if isinstance(counters.get(key), int):
                     self._door_stats[key] = counters[key]
             if isinstance(counters.get("duration_sum"), (int, float)):
@@ -1681,6 +1718,7 @@ class WuYeBaoClient:
             "auto": int(stats["auto"]),
             "auto_fail": int(stats["auto_fail"]),
             "token_refresh_fail": int(stats["token_refresh_fail"]),
+            "suppressed": int(stats.get("suppressed") or 0),
             "last": dict(stats["last"]),
             "per_gate": self._per_gate_breakdown(),
             "by_trigger": _trigger_rows(self._trigger_counters),

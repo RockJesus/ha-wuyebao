@@ -80,3 +80,6 @@ AUTO_OPEN_FAIL_RATE_ALARM = 0.5
 # 成功率退化预警：还没坏透，但已经明显不如从前。
 DEGRADING_GATE_RATE = 0.8
 DEGRADING_MIN_SAMPLES = 5
+# 同一把门的开门冷却：成功开门后这么短时间内再要求开门会被忽略，
+# 防止自动化抖动把门禁刷到限流（失败重试不受影响）。
+UNLOCK_MIN_INTERVAL = 5.0
