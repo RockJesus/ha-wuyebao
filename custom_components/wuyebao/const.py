@@ -74,3 +74,6 @@ UNLOCK_HISTORY_LIMIT = 20
 INCIDENT_GAP_SECONDS = 300
 # How many incidents the diagnostics sensor exposes at most.
 INCIDENT_LIMIT = 5
+# Auto-open alarm:无人值守链路，失败率过高说明门禁或令牌出了问题。
+AUTO_OPEN_MIN_SAMPLES = 4
+AUTO_OPEN_FAIL_RATE_ALARM = 0.5

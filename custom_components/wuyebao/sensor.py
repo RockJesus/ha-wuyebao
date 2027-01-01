@@ -468,6 +468,16 @@ class WuYeBaoDoorActivitySensor(SensorEntity):
             "开门事故": stats.get("incidents") or [],
             "事故数": len(stats.get("incidents") or []),
             "按来源统计": stats.get("by_trigger") or [],
+            "自动开门成功率": (
+                round(
+                    (int(stats.get("auto") or 0) - int(stats.get("auto_fail") or 0))
+                    / int(stats.get("auto") or 1)
+                    * 100,
+                    1,
+                )
+                if int(stats.get("auto") or 0)
+                else None
+            ),
             "重试开门次数": sum(
                 int(row.get("成功") or 0) + int(row.get("失败") or 0)
                 for row in (stats.get("by_trigger") or [])
@@ -509,11 +519,13 @@ class WuYeBaoHealthOverviewSensor(SensorEntity):
         manager = self.hass.data.get(DOMAIN, {}).get("video_manager")
         sessions = manager.stats() if manager is not None else None
         visitor = self.hass.data.get(DOMAIN, {}).get("visitor_poll_stats", {})
+        stats = self._client.door_stats()
         issues = _health_issues(
-            self._client.door_stats(),
+            stats,
             self._client.image_download_stats(),
             sessions,
             visitor,
+            stats,
         )
         self._attr_native_value = len(issues)
         self._attr_extra_state_attributes = {
@@ -527,6 +539,7 @@ class WuYeBaoHealthOverviewSensor(SensorEntity):
                 "访客轮询出错",
                 "串流被限流",
                 "串流会话重建中",
+                "自动开门失败率偏高",
             ],
         }
 

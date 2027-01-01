@@ -30,6 +30,8 @@ from .const import (
     UNLOCK_HISTORY_LIMIT,
     INCIDENT_GAP_SECONDS,
     INCIDENT_LIMIT,
+    AUTO_OPEN_MIN_SAMPLES,
+    AUTO_OPEN_FAIL_RATE_ALARM,
     CONTENT_TYPE_CAROUSEL,
     DEFAULT_BASE_URL,
     DEFAULT_CLIENT_ID,
@@ -271,11 +273,44 @@ def _gate_location(gate: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _auto_open_alarm(
+    auto: int,
+    auto_fail: int,
+    min_samples: int,
+    fail_rate: float,
+) -> dict[str, str] | None:
+    """Flag auto-open when its failure rate is high enough to matter.
+
+    Auto-open is the only unlock path nobody watches while it runs, so a bad
+    rate there means the door stayed shut without anyone noticing. A sample
+    floor keeps one unlucky failure from screaming; below it the rate is noise.
+    """
+    try:
+        auto_n = int(auto or 0)
+        fail_n = int(auto_fail or 0)
+    except (TypeError, ValueError):
+        return None
+    if auto_n < max(int(min_samples), 1) or auto_n <= 0:
+        return None
+    fail_n = min(max(fail_n, 0), auto_n)
+    rate = fail_n / auto_n
+    if rate < fail_rate:
+        return None
+    return {
+        "项目": "自动开门失败率偏高",
+        "详情": (
+            f"{fail_n}/{auto_n} 次失败（{round(rate * 100, 1)}%），"
+            "无人值守链路，建议查门禁与 SIP 令牌"
+        ),
+    }
+
+
 def _health_issues(
     doors: dict[str, Any] | None,
     images: dict[str, Any] | None,
     sessions: dict[str, Any] | None,
     visitor: dict[str, Any] | None,
+    auto: dict[str, Any] | None = None,
 ) -> list[dict[str, str]]:
     """Collect the abnormal items the diagnostics sensors already measure.
 
@@ -322,6 +357,15 @@ def _health_issues(
                 "详情": f"当前 {sessions.get('restarting')} 个会话在重建",
             }
         )
+    auto = auto or {}
+    alarm = _auto_open_alarm(
+        int(auto.get("auto") or 0),
+        int(auto.get("auto_fail") or 0),
+        AUTO_OPEN_MIN_SAMPLES,
+        AUTO_OPEN_FAIL_RATE_ALARM,
+    )
+    if alarm:
+        issues.append(alarm)
     return issues
 
 
