@@ -8,11 +8,13 @@ from typing import Any
 from homeassistant.components.button import ButtonEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
-from .api import WuYeBaoClient, WuYeBaoApiError
+from .api import WuYeBaoClient, WuYeBaoApiError, _unlock_error_hint
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -50,6 +52,9 @@ async def async_setup_entry(
         # "户户通呼叫" button mounted on the hub device: calls the owner's
         # own indoor unit (RM-...) so the intercom session is established.
         WuYeBaoHouseholdButton(client, entry.entry_id, hass, manager),
+        # "重试失败的门" button: only meaningful when a door is failing, so it
+        # targets whatever the diagnostics sensor currently flags.
+        WuYeBaoRetryFailedDoorButton(client, entry.entry_id),
     ]
 
     # One "呼叫电梯" button per unit door (outdoor device): the app targets
@@ -159,6 +164,62 @@ def _hub_device_info(entry_id: str) -> DeviceInfo:
         manufacturer="深圳家和云联",
         model="物业宝 集成",
     )
+
+
+class WuYeBaoRetryFailedDoorButton(ButtonEntity):
+    """Re-open the door the diagnostics currently flag as failing.
+
+    The whole point is "see a problem, verify it right away": the button picks
+    the gate reported in ``连续失败的门`` (2+ failures in a row) and retries the
+    normal SIP unlock path. When nothing is failing it refuses instead of
+    opening a random door, so a stray press cannot unlock a healthy door.
+    """
+
+    _attr_has_entity_name = True
+    _attr_name = "重试失败的门"
+    _attr_icon = "mdi:door-open"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, client: WuYeBaoClient, entry_id: str) -> None:
+        """Initialize the button."""
+        self._client = client
+        self._entry_id = entry_id
+        self._attr_unique_id = f"{entry_id}_retry_failed_door"
+        self._attr_device_info = _hub_device_info(entry_id)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Expose what the button would act on right now."""
+        failing = self._client.door_stats().get("failing_gates") or []
+        return {
+            "待重试的门": failing[0] if failing else None,
+            "连续失败的门": failing,
+            "说明": "按下会对上面这把门重试一次开门；没有连续失败的门时不做任何事",
+        }
+
+    async def async_press(self) -> None:
+        """Retry the unlock for the first gate flagged as failing."""
+        failing = self._client.door_stats().get("failing_gates") or []
+        if not failing:
+            raise HomeAssistantError("当前没有连续失败的门，无需重试")
+        target = str(failing[0])
+        gates = await self._client.ensure_gates()
+        gate = next(
+            (
+                g
+                for g in gates or []
+                if str(g.get("alias") or g.get("name") or "") == target
+            ),
+            None,
+        )
+        if gate is None:
+            raise HomeAssistantError(f"找不到门「{target}」，可能已被移除")
+        try:
+            await self._client.open_door_sip(gate)
+        except Exception as err:  # noqa: BLE001 - surfaced to the user
+            hint = _unlock_error_hint(str(err))
+            raise HomeAssistantError(f"重试失败：{hint or err}") from err
+        _LOGGER.info("Retried unlock for the failing gate on user request")
 
 
 class WuYeBaoVisitorButton(ButtonEntity):
