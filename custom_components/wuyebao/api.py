@@ -1342,6 +1342,7 @@ class WuYeBaoClient:
                     "fail": fail_n,
                     "success_rate": round(ok_n / total * 100, 1),
                     "streak_fail": int(counter.get("streak_fail", 0)),
+                    "last_ok_time": counter.get("last_ok_time"),
                     "last_result": "ok" if last.get("ok") else "fail",
                     "last_time": last.get("time"),
                     "last_attempts": last.get("attempts"),
