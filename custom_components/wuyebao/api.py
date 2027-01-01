@@ -146,6 +146,14 @@ def _degrading_gate_rows(
     return rows
 
 
+def _parse_stamp(text: Any) -> float | None:
+    """Parse a stored ``YYYY-mm-dd HH:MM:SS`` stamp, ``None`` when malformed."""
+    try:
+        return time.mktime(time.strptime(str(text or ""), "%Y-%m-%d %H:%M:%S"))
+    except (ValueError, OverflowError):
+        return None
+
+
 def _door_incidents(
     history: list[dict[str, Any]], gap_seconds: int, limit: int
 ) -> list[dict[str, Any]]:
@@ -156,19 +164,23 @@ def _door_incidents(
     ``gap_seconds`` apart belong to one incident; a success or a different
     door closes it. Only incidents with 2+ failures are returned (a single
     failure is already visible in the history itself), newest first.
+
+    Each incident also carries its recovery: the first later success of the
+    same door, plus how long the door stayed broken. Without it a run of
+    failures and the success that ended it read as unrelated lines, and
+    "did it fix itself, and how bad was it" cannot be answered.
     """
     rows: list[dict[str, Any]] = []
     current: dict[str, Any] | None = None
     last_stamp: float | None = None
+    successes: list[tuple[float, Any, Any]] = []
+
     for row in reversed(history or []):
         gate = row.get("门")
         failed = row.get("结果") == "失败"
-        try:
-            stamp: float | None = time.mktime(
-                time.strptime(str(row.get("时间") or ""), "%Y-%m-%d %H:%M:%S")
-            )
-        except (ValueError, OverflowError):
-            stamp = None
+        stamp = _parse_stamp(row.get("时间"))
+        if not failed and stamp is not None:
+            successes.append((stamp, gate, row.get("时间")))
         gap_ok = (
             stamp is not None
             and last_stamp is not None
@@ -178,6 +190,7 @@ def _door_incidents(
             current["次数"] += 1
             current["结束"] = row.get("时间")
             current["提示"] = row.get("提示") or current["提示"]
+            current["_end"] = stamp
         elif failed:
             current = {
                 "门": gate,
@@ -185,13 +198,53 @@ def _door_incidents(
                 "结束": row.get("时间"),
                 "次数": 1,
                 "提示": row.get("提示"),
+                "_start": stamp,
+                "_end": stamp,
             }
             rows.append(current)
         else:
             current = None
         if stamp is not None:
             last_stamp = stamp
-    incidents = [row for row in rows if row["次数"] >= 2]
+
+    # A recovery only counts if the door actually stayed working: the next
+    # incident on the same door ends the window, otherwise a door that broke
+    # again five minutes later would be reported as "recovered" much later.
+    next_start: dict[int, float | None] = {}
+    last_by_gate: dict[Any, int] = {}
+    for idx, row in enumerate(rows):
+        if row["次数"] < 2:
+            continue
+        gate = row["门"]
+        if gate in last_by_gate:
+            next_start[last_by_gate[gate]] = row.get("_start")
+        last_by_gate[gate] = idx
+
+    incidents: list[dict[str, Any]] = []
+    for idx, row in enumerate(rows):
+        if row["次数"] < 2:
+            continue
+        start, end = row.get("_start"), row.get("_end")
+        window_end = next_start.get(idx)
+        recovered: tuple[float, Any, Any] | None = None
+        if end is not None:
+            for stamp, gate, when in successes:
+                if gate != row["门"] or stamp <= end:
+                    continue
+                if window_end is not None and stamp >= window_end:
+                    break
+                recovered = (stamp, gate, when)
+                break
+        row["恢复时间"] = recovered[2] if recovered else None
+        row["状态"] = "已恢复" if recovered else "未恢复"
+        if recovered and start is not None:
+            row["持续分钟"] = round((recovered[0] - start) / 60, 1)
+        else:
+            row["持续分钟"] = None
+        row.pop("_start", None)
+        row.pop("_end", None)
+        incidents.append(row)
+
     incidents.reverse()
     return incidents[: max(0, limit)]
 
