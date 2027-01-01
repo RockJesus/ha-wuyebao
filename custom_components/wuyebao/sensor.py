@@ -467,6 +467,8 @@ class WuYeBaoDoorActivitySensor(SensorEntity):
             "记录条数": len(stats.get("history") or []),
             "开门事故": stats.get("incidents") or [],
             "事故数": len(stats.get("incidents") or []),
+            "成功率偏低的门": stats.get("degrading_gates") or [],
+            "成功率偏低门数": len(stats.get("degrading_gates") or []),
             "按来源统计": stats.get("by_trigger") or [],
             "自动开门成功率": (
                 round(
@@ -540,6 +542,7 @@ class WuYeBaoHealthOverviewSensor(SensorEntity):
                 "串流被限流",
                 "串流会话重建中",
                 "自动开门失败率偏高",
+                "门禁成功率偏低",
             ],
         }
 

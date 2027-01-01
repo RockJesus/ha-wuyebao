@@ -77,3 +77,6 @@ INCIDENT_LIMIT = 5
 # Auto-open alarm:无人值守链路，失败率过高说明门禁或令牌出了问题。
 AUTO_OPEN_MIN_SAMPLES = 4
 AUTO_OPEN_FAIL_RATE_ALARM = 0.5
+# 成功率退化预警：还没坏透，但已经明显不如从前。
+DEGRADING_GATE_RATE = 0.8
+DEGRADING_MIN_SAMPLES = 5

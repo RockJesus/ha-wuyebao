@@ -32,6 +32,8 @@ from .const import (
     INCIDENT_LIMIT,
     AUTO_OPEN_MIN_SAMPLES,
     AUTO_OPEN_FAIL_RATE_ALARM,
+    DEGRADING_GATE_RATE,
+    DEGRADING_MIN_SAMPLES,
     CONTENT_TYPE_CAROUSEL,
     DEFAULT_BASE_URL,
     DEFAULT_CLIENT_ID,
@@ -94,6 +96,53 @@ def _stale_gate_rows(
             }
         )
     rows.sort(key=lambda row: (-(row["days_since_ok"] or 9999), -row["fail"]))
+    return rows
+
+
+def _degrading_gate_rows(
+    gates: list[dict[str, Any]],
+    counters: dict[str, dict[str, Any]],
+    rate: float,
+    min_samples: int,
+    failing_streak: int,
+) -> list[dict[str, Any]]:
+    """Doors whose success rate slipped below ``rate`` without being broken.
+
+    This is the early warning the other checks miss: a door at 70% is not
+    failing twice in a row and is not stale for a week, yet something is
+    already wrong. Gates already covered by the "连续失败" check are skipped so
+    the same door is never reported twice.
+    """
+    rows: list[dict[str, Any]] = []
+    for gate in gates or []:
+        device = str(gate.get("deviceNumber") or "")
+        key = f"{gate.get('type') or 'outdoor'}:{device}"
+        counter = counters.get(key) or {}
+        try:
+            ok_n = max(int(counter.get("ok", 0) or 0), 0)
+            fail_n = max(int(counter.get("fail", 0) or 0), 0)
+            streak = int(counter.get("streak_fail", 0) or 0)
+        except (TypeError, ValueError):
+            continue
+        total = ok_n + fail_n
+        if total < max(int(min_samples), 1):
+            continue
+        if streak >= failing_streak:
+            continue
+        success = ok_n / total
+        if success >= rate:
+            continue
+        rows.append(
+            {
+                "gate_key": key,
+                "gate": str(gate.get("alias") or gate.get("name") or device),
+                "ok": ok_n,
+                "fail": fail_n,
+                "样本": total,
+                "成功率": round(success * 100, 1),
+            }
+        )
+    rows.sort(key=lambda row: (row["成功率"], -row["样本"]))
     return rows
 
 
@@ -357,6 +406,13 @@ def _health_issues(
                 "详情": f"当前 {sessions.get('restarting')} 个会话在重建",
             }
         )
+    degrading = doors.get("degrading_gates") or []
+    if degrading:
+        detail = "、".join(
+            f"{row.get('gate')}（{row.get('成功率')}%，{row.get('样本')} 次）"
+            for row in degrading[:5]
+        )
+        issues.append({"项目": "门禁成功率偏低", "详情": detail})
     auto = auto or {}
     alarm = _auto_open_alarm(
         int(auto.get("auto") or 0),
@@ -1571,6 +1627,13 @@ class WuYeBaoClient:
             ),
             "stale_gates": _stale_gate_rows(
                 self.gates or [], self._gate_counters, time.time(), STALE_GATE_DAYS
+            ),
+            "degrading_gates": _degrading_gate_rows(
+                self.gates or [],
+                self._gate_counters,
+                DEGRADING_GATE_RATE,
+                DEGRADING_MIN_SAMPLES,
+                FAILING_GATE_STREAK,
             ),
             "failing_gates": [
                 row["gate"]
