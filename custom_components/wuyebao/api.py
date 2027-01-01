@@ -28,6 +28,8 @@ from .const import (
     FAILING_GATE_STREAK,
     STALE_GATE_DAYS,
     UNLOCK_HISTORY_LIMIT,
+    INCIDENT_GAP_SECONDS,
+    INCIDENT_LIMIT,
     CONTENT_TYPE_CAROUSEL,
     DEFAULT_BASE_URL,
     DEFAULT_CLIENT_ID,
@@ -91,6 +93,56 @@ def _stale_gate_rows(
         )
     rows.sort(key=lambda row: (-(row["days_since_ok"] or 9999), -row["fail"]))
     return rows
+
+
+def _door_incidents(
+    history: list[dict[str, Any]], gap_seconds: int, limit: int
+) -> list[dict[str, Any]]:
+    """Group consecutive failures of the same door into incidents.
+
+    ``history`` is the newest-first ring buffer shown by the diagnostics
+    sensor. Walking it oldest-to-newest, failures of the same door at most
+    ``gap_seconds`` apart belong to one incident; a success or a different
+    door closes it. Only incidents with 2+ failures are returned (a single
+    failure is already visible in the history itself), newest first.
+    """
+    rows: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    last_stamp: float | None = None
+    for row in reversed(history or []):
+        gate = row.get("门")
+        failed = row.get("结果") == "失败"
+        try:
+            stamp: float | None = time.mktime(
+                time.strptime(str(row.get("时间") or ""), "%Y-%m-%d %H:%M:%S")
+            )
+        except (ValueError, OverflowError):
+            stamp = None
+        gap_ok = (
+            stamp is not None
+            and last_stamp is not None
+            and (stamp - last_stamp) <= gap_seconds
+        )
+        if failed and current is not None and current["门"] == gate and gap_ok:
+            current["次数"] += 1
+            current["结束"] = row.get("时间")
+            current["提示"] = row.get("提示") or current["提示"]
+        elif failed:
+            current = {
+                "门": gate,
+                "开始": row.get("时间"),
+                "结束": row.get("时间"),
+                "次数": 1,
+                "提示": row.get("提示"),
+            }
+            rows.append(current)
+        else:
+            current = None
+        if stamp is not None:
+            last_stamp = stamp
+    incidents = [row for row in rows if row["次数"] >= 2]
+    incidents.reverse()
+    return incidents[: max(0, limit)]
 
 
 def _history_entry(
@@ -1394,6 +1446,9 @@ class WuYeBaoClient:
             "last": dict(stats["last"]),
             "per_gate": self._per_gate_breakdown(),
             "history": [dict(row) for row in reversed(self._unlock_history)],
+            "incidents": _door_incidents(
+                self._unlock_history, INCIDENT_GAP_SECONDS, INCIDENT_LIMIT
+            ),
             "stale_gates": _stale_gate_rows(
                 self.gates or [], self._gate_counters, time.time(), STALE_GATE_DAYS
             ),

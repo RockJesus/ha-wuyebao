@@ -465,6 +465,8 @@ class WuYeBaoDoorActivitySensor(SensorEntity):
             "长期未成功门数": len(stats.get("stale_gates") or []),
             "最近开门记录": stats.get("history") or [],
             "记录条数": len(stats.get("history") or []),
+            "开门事故": stats.get("incidents") or [],
+            "事故数": len(stats.get("incidents") or []),
         }
 
 

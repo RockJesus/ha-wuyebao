@@ -69,3 +69,8 @@ STALE_GATE_DAYS = 7
 
 # How many recent unlock outcomes to keep (ring buffer, newest last).
 UNLOCK_HISTORY_LIMIT = 20
+
+# Consecutive failures of the same door within this window form one incident.
+INCIDENT_GAP_SECONDS = 300
+# How many incidents the diagnostics sensor exposes at most.
+INCIDENT_LIMIT = 5
