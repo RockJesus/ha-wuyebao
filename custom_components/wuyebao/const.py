@@ -63,3 +63,6 @@ VISITOR_SEEN_SAVE_INTERVAL = 120
 
 # How many failures in a row make a gate worth flagging in diagnostics.
 FAILING_GATE_STREAK = 2
+
+# A door with no successful unlock for this many days is flagged as stale.
+STALE_GATE_DAYS = 7

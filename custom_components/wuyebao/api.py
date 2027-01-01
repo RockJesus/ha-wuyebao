@@ -26,6 +26,7 @@ from .const import (
     CALLS_CACHE_TTL,
     UNLOCK_RETRY_DELAYS,
     FAILING_GATE_STREAK,
+    STALE_GATE_DAYS,
     CONTENT_TYPE_CAROUSEL,
     DEFAULT_BASE_URL,
     DEFAULT_CLIENT_ID,
@@ -43,6 +44,52 @@ class WuYeBaoAuthError(Exception):
 
 class WuYeBaoApiError(Exception):
     """API error."""
+
+
+def _stale_gate_rows(
+    gates: list[dict[str, Any]],
+    counters: dict[str, dict[str, Any]],
+    now: float,
+    days: int,
+) -> list[dict[str, Any]]:
+    """Doors whose last successful unlock is older than ``days``.
+
+    A door that has never been tried is skipped on purpose: a fresh install
+    would otherwise list every gate as a problem. A door that was tried and
+    never succeeded is reported as such.
+    """
+    rows: list[dict[str, Any]] = []
+    for gate in gates or []:
+        device = str(gate.get("deviceNumber") or "")
+        key = f"{gate.get('type') or 'outdoor'}:{device}"
+        counter = counters.get(key) or {}
+        ok_n = int(counter.get("ok", 0) or 0)
+        fail_n = int(counter.get("fail", 0) or 0)
+        if not ok_n and not fail_n:
+            continue
+        last_ok = counter.get("last_ok_time")
+        age_days = None
+        if isinstance(last_ok, str) and last_ok:
+            try:
+                stamp = time.mktime(time.strptime(last_ok, "%Y-%m-%d %H:%M:%S"))
+                age_days = round((now - stamp) / 86400, 1)
+            except (ValueError, OverflowError):
+                age_days = None
+        if ok_n and (age_days is None or age_days < days):
+            continue
+        rows.append(
+            {
+                "gate": str(gate.get("alias") or gate.get("name") or device),
+                "reason": "从未成功" if not ok_n else f"已 {age_days} 天未成功",
+                "ok": ok_n,
+                "fail": fail_n,
+                "days_since_ok": age_days,
+                "last_ok_time": last_ok,
+                "streak_fail": int(counter.get("streak_fail", 0) or 0),
+            }
+        )
+    rows.sort(key=lambda row: (-(row["days_since_ok"] or 9999), -row["fail"]))
+    return rows
 
 
 class WuYeBaoClient:
@@ -1072,6 +1119,8 @@ class WuYeBaoClient:
         # Consecutive failures: a door that just failed twice in a row is far
         # more interesting than one with a bad lifetime ratio.
         counter["streak_fail"] = 0 if ok else int(counter.get("streak_fail", 0)) + 1
+        if ok:
+            counter["last_ok_time"] = self._unlock_stats[gate_key]["time"]
         stats["duration_sum"] += duration
         stats["duration_n"] += 1
         stats["last"] = {
@@ -1133,12 +1182,16 @@ class WuYeBaoClient:
                 ok_n = value.get("ok")
                 fail_n = value.get("fail")
                 streak = value.get("streak_fail", 0)
+                last_ok = value.get("last_ok_time")
                 if isinstance(ok_n, int) and isinstance(fail_n, int):
-                    self._gate_counters[str(key)] = {
+                    restored = {
                         "ok": ok_n,
                         "fail": fail_n,
                         "streak_fail": streak if isinstance(streak, int) else 0,
                     }
+                    if isinstance(last_ok, str) and last_ok:
+                        restored["last_ok_time"] = last_ok
+                    self._gate_counters[str(key)] = restored
         if self._unlock_stats:
             _LOGGER.info(
                 "Restored door stats: %s total, %s gates with history",
@@ -1179,6 +1232,9 @@ class WuYeBaoClient:
             "token_refresh_fail": int(stats["token_refresh_fail"]),
             "last": dict(stats["last"]),
             "per_gate": self._per_gate_breakdown(),
+            "stale_gates": _stale_gate_rows(
+                self.gates or [], self._gate_counters, time.time(), STALE_GATE_DAYS
+            ),
             "failing_gates": [
                 row["gate"]
                 for row in self._per_gate_breakdown()
