@@ -130,8 +130,54 @@ This integration is part of the **HACS default catalog**: in HACS → Integratio
 | `device_number` / `call_type` | 设备号与呼叫类型 |
 | `time` | 呼叫时间（上游原值） |
 | `image_url` | 本次呼叫抓拍地址 |
+| `location` | 门位置的现成文案，如「4栋1单元」「小区门」「单元门」，可直接推送 |
+| `building` / `unit` / `floor` | 楼栋、单元、楼层编码（上游没有的字段为 `null`），用于更精细的判断 |
 | `is_unit_door` | 单元门为 true，小区门为 false |
 | `recovered` | `true` 表示这条是重启后补发的（HA 停机期间到达） |
+
+**自动化示例（可直接粘到 automations.yaml）**
+
+有访客按楼下门口机 → 手机收到带位置的推送和抓拍 → 通知上直接点「开门」：
+
+```yaml
+automation:
+  - alias: 访客呼叫 - 推送并开门
+    trigger:
+      - platform: event
+        event_type: wuyebao_visitor_call
+    action:
+      - service: notify.mobile_app_你的手机
+        data:
+          title: "门口有访客：{{ trigger.event.data.location }}"
+          message: "{{ trigger.event.data.gate_name }} · {{ trigger.event.data.time }}"
+          data:
+            image: "{{ trigger.event.data.image_url }}"
+            actions:
+              - action: OPEN_DOOR
+                title: 开门
+      - wait_for_trigger:
+          - platform: event
+            event_type: mobile_app_notification_action
+            event_data:
+              action: OPEN_DOOR
+        timeout: "00:01:30"
+        continue_on_timeout: true
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ wait.trigger is not none }}"
+            sequence:
+              - service: wuyebao.open_door
+                data:
+                  gate: "{{ trigger.event.data.gate_name }}"
+                response_variable: door_result
+              - service: notify.mobile_app_你的手机
+                data:
+                  message: >-
+                    开门{{ '成功' if door_result.ok else '失败：' ~ door_result.error }}
+```
+
+要把「只有楼栋门才自动开」这类规则写进去时，用 `trigger.event.data.building` / `unit` 判断即可，不需要按门名硬编码。
 
 **重启补发规则**：集成把每个门"最近一次已见呼叫"的令牌存在 `.storage`，重启后若停机窗口不超过 15 分钟且某门的呼叫已变化，就补发一次事件（`recovered: true`），**但不自动开门**——人可能已经走了，晚几分钟开公共门比漏按更糟。停机更久则只重新记录、不补发。
 

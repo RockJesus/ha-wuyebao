@@ -27,7 +27,7 @@ from .const import (
     VISITOR_SEEN_SAVE_INTERVAL,
     VISITOR_SEEN_STORAGE_VERSION,
 )
-from .api import WuYeBaoClient
+from .api import WuYeBaoClient, _gate_location
 from .rtsp_server import RtspServer, VideoSessionManager
 
 _LOGGER = logging.getLogger(__name__)
@@ -237,6 +237,7 @@ async def _visitor_call_poller(
                     None,
                 )
                 alias = gate.get("alias") or gate.get("name") or ""
+                location = _gate_location(gate)
                 hass.bus.async_fire(
                     EVENT_VISITOR_CALL,
                     {
@@ -249,6 +250,10 @@ async def _visitor_call_poller(
                         "call_type": call.get("callType"),
                         "time": ts,
                         "image_url": call.get("imageUrl"),
+                        "location": location["位置"],
+                        "building": location["building"],
+                        "unit": location["unit"],
+                        "floor": location["floor"],
                         "is_unit_door": bool(gate.get("unitId")),
                         "recovered": recovered,
                     },

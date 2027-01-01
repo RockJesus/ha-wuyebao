@@ -92,6 +92,35 @@ def _stale_gate_rows(
     return rows
 
 
+def _gate_location(gate: dict[str, Any]) -> dict[str, Any]:
+    """Human-readable gate position from the community/building codes.
+
+    The upstream gate records only carry numeric codes (community / area /
+    building / unit / floor), so automations get a pre-built ``位置`` string
+    instead of having to know the coding scheme. Codes of 0 or -1 mean
+    "not applicable" and are dropped.
+    """
+    building = str(gate.get("buildingCode") or "").strip()
+    unit = str(gate.get("unitCode") or "").strip()
+    floor = str(gate.get("floorCode") or "").strip()
+    parts: list[str] = []
+    if building and building not in ("0", "-1"):
+        parts.append(f"{building}栋")
+    if unit and unit not in ("0", "-1"):
+        parts.append(f"{unit}单元")
+    if not parts:
+        label = "单元门" if gate.get("unitId") else "小区门"
+    else:
+        label = "".join(parts)
+    valid = ("", "0", "-1")
+    return {
+        "位置": label,
+        "building": building if building not in valid else None,
+        "unit": unit if unit not in valid else None,
+        "floor": floor if floor not in valid else None,
+    }
+
+
 def _health_issues(
     doors: dict[str, Any] | None,
     images: dict[str, Any] | None,
