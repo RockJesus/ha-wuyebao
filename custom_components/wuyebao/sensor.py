@@ -53,6 +53,7 @@ async def async_setup_entry(
         WuYeBaoVisitorPollSensor(entry.entry_id),
         WuYeBaoStreamSessionSensor(entry.entry_id),
         WuYeBaoDoorActivitySensor(client, entry.entry_id),
+        WuYeBaoIncidentSensor(client, entry.entry_id),
         WuYeBaoHealthOverviewSensor(client, entry.entry_id),
     ]
 
@@ -496,6 +497,53 @@ class WuYeBaoDoorActivitySensor(SensorEntity):
                 int(row.get("成功") or 0) + int(row.get("失败") or 0)
                 for row in (stats.get("by_trigger") or [])
                 if row.get("来源") == "重试按钮"
+            ),
+        }
+
+
+class WuYeBaoIncidentSensor(SensorEntity):
+    """Diagnostics sensor: only the door incidents, nothing else.
+
+    The 门禁执行监测 sensor carries 30+ attributes; on a phone that is a wall
+    of text, and an automation template has to wade through it. This entity
+    answers one question — "is a door broken right now, and for how long" —
+    with the unrecovered count as its state, so a dashboard card or a
+    notification can just read it.
+    """
+
+    _attr_has_entity_name = True
+    _attr_name = "开门事故监测"
+    _attr_icon = "mdi:alert-decagram-outline"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = "个"
+
+    def __init__(self, client: WuYeBaoClient, entry_id: str) -> None:
+        """Initialize the sensor."""
+        self._client = client
+        self._attr_unique_id = f"{entry_id}_door_incidents"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, f"{entry_id}_hub")},
+            name="物业宝 主站",
+            manufacturer="深圳家和云联",
+            model="物业宝 集成",
+        )
+
+    async def async_update(self) -> None:
+        """Publish incidents and how long the broken ones have been broken."""
+        incidents = self._client.door_stats().get("incidents") or []
+        open_rows = [row for row in incidents if row.get("状态") == "未恢复"]
+        self._attr_native_value = len(open_rows)
+        self._attr_extra_state_attributes = {
+            "状态": "有未恢复事故" if open_rows else "正常",
+            "事故数": len(incidents),
+            "未恢复事故数": len(open_rows),
+            "未恢复事故": open_rows,
+            "开门事故": incidents,
+            "最近事故": incidents[0] if incidents else None,
+            "说明": (
+                "状态值 = 未恢复的事故个数；已恢复的只留在 开门事故 里"
+                "（持续分钟 为坏了多久，未恢复的看 已持续分钟）"
             ),
         }
 
