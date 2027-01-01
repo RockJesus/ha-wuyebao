@@ -193,7 +193,7 @@ class WuYeBaoLock(LockEntity):
     async def async_unlock(self, **kwargs: Any) -> None:
         """Unlock the door via SIP MESSAGE."""
         try:
-            result = await self._client.open_door_sip(self._gate)
+            result = await self._client.open_door_sip(self._gate, trigger="面板")
             _LOGGER.info("SIP unlock result: %s", result)
             self._attr_is_locked = False
             self.async_write_ha_state()

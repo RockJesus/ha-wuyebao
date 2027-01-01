@@ -146,17 +146,59 @@ def _door_incidents(
 
 
 def _history_entry(
-    gate_label: str, ok: bool, attempts: int, duration: float, when: str, error: str
+    gate_label: str,
+    ok: bool,
+    attempts: int,
+    duration: float,
+    when: str,
+    error: str,
+    trigger: str = "未知",
 ) -> dict[str, Any]:
     """One row of the recent-unlock ring buffer."""
     return {
         "时间": when,
         "门": gate_label,
+        "触发": trigger,
         "结果": "成功" if ok else "失败",
         "提示": _unlock_error_hint(error) or None,
         "耗时": duration,
         "尝试次数": attempts,
     }
+
+
+def _trigger_rows(
+    counters: dict[str, dict[str, int]]
+) -> list[dict[str, Any]]:
+    """Per-trigger unlock tally, busiest source first.
+
+    Knowing *what* asked the door to open matters once auto-open and a manual
+    retry share the same gauge: a 60% rate means one problem if it is all
+    automation, and another if a human kept pressing a door that was fine.
+    """
+    rows: list[dict[str, Any]] = []
+    for name, value in (counters or {}).items():
+        if not isinstance(value, dict):
+            continue
+        # Counters may come back from storage as anything; a broken row must
+        # not take the whole diagnostics sensor down.
+        try:
+            ok = max(int(value.get("ok") or 0), 0)
+            fail = max(int(value.get("fail") or 0), 0)
+        except (TypeError, ValueError):
+            continue
+        total = ok + fail
+        if total <= 0:
+            continue
+        rows.append(
+            {
+                "来源": str(name),
+                "成功": ok,
+                "失败": fail,
+                "成功率": round(ok / total * 100, 1),
+            }
+        )
+    rows.sort(key=lambda row: (row["成功"] + row["失败"], row["来源"]), reverse=True)
+    return rows
 
 
 def _trim_history(
@@ -331,6 +373,8 @@ class WuYeBaoClient:
         # Lifetime per-gate counters, so a single flaky door can be spotted
         # without digging through the logs.
         self._gate_counters: dict[str, dict[str, int]] = {}
+        # Per-trigger tally (面板 / 服务 / 自动 / 重试按钮).
+        self._trigger_counters: dict[str, dict[str, int]] = {}
         # Ring buffer of the most recent unlock outcomes (newest last).
         self._unlock_history: list[dict[str, Any]] = []
         # Aggregate door-action counters for the "门禁执行监测" diagnostics
@@ -1198,8 +1242,15 @@ class WuYeBaoClient:
             self._img_fail_last_log = now
             self._img_fail_count = 0
 
-    async def open_door_sip(self, gate: dict[str, Any]) -> dict[str, Any]:
-        """Open door via SIP MESSAGE."""
+    async def open_door_sip(
+        self, gate: dict[str, Any], trigger: str = "未知"
+    ) -> dict[str, Any]:
+        """Open door via SIP MESSAGE.
+
+        ``trigger`` labels who asked for the unlock (面板 / 服务 / 自动 /
+        重试按钮); it is kept on every history row so failures can be split by
+        source later.
+        """
         # Auto-refresh SIP token if expired
         if not self.sip_jwt or self._sip_token_expires < time.time() + 300:
             try:
@@ -1264,7 +1315,7 @@ class WuYeBaoClient:
                 await self._async_refresh_sip_token_quietly()
                 continue
             if result.get("ok"):
-                self._record_unlock(gate_key, True, attempts, started, "")
+                self._record_unlock(gate_key, True, attempts, started, "", trigger)
                 return result
             last_error = (
                 f"status={result.get('status')} error={result.get('error', '')}"
@@ -1278,7 +1329,7 @@ class WuYeBaoClient:
             )
             await self._async_refresh_sip_token_quietly()
 
-        self._record_unlock(gate_key, False, attempts, started, last_error)
+        self._record_unlock(gate_key, False, attempts, started, last_error, trigger)
         raise WuYeBaoApiError(
             f"SIP unlock failed after {attempts} attempts: {last_error}"
         )
@@ -1292,7 +1343,13 @@ class WuYeBaoClient:
             _LOGGER.debug("SIP token refresh between unlock retries failed: %s", err)
 
     def _record_unlock(
-        self, gate_key: str, ok: bool, attempts: int, started: float, error: str
+        self,
+        gate_key: str,
+        ok: bool,
+        attempts: int,
+        started: float,
+        error: str,
+        trigger: str = "未知",
     ) -> None:
         """Remember the outcome of the last unlock attempt for this gate."""
         duration = round(time.monotonic() - started, 2)
@@ -1323,7 +1380,12 @@ class WuYeBaoClient:
             "duration": duration,
             "time": self._unlock_stats[gate_key]["time"],
             "error": error or None,
+            "trigger": trigger,
         }
+        trigger_counter = self._trigger_counters.setdefault(
+            trigger, {"ok": 0, "fail": 0}
+        )
+        trigger_counter["ok" if ok else "fail"] += 1
         self._unlock_history.append(
             _history_entry(
                 self._gate_label(gate_key),
@@ -1332,6 +1394,7 @@ class WuYeBaoClient:
                 duration,
                 self._unlock_stats[gate_key]["time"],
                 error,
+                trigger,
             )
         )
         self._unlock_history = _trim_history(
@@ -1360,6 +1423,9 @@ class WuYeBaoClient:
             "per_gate": {k: dict(v) for k, v in self._unlock_stats.items()},
             "gate_counters": {k: dict(v) for k, v in self._gate_counters.items()},
             "history": [dict(row) for row in self._unlock_history],
+            "trigger_counters": {
+                k: dict(v) for k, v in self._trigger_counters.items()
+            },
         }
 
     def restore_door_stats(self, payload: dict[str, Any]) -> None:
@@ -1405,6 +1471,15 @@ class WuYeBaoClient:
                     if isinstance(last_ok, str) and last_ok:
                         restored["last_ok_time"] = last_ok
                     self._gate_counters[str(key)] = restored
+        trigger_counters = payload.get("trigger_counters")
+        if isinstance(trigger_counters, dict):
+            for key, value in trigger_counters.items():
+                if not isinstance(value, dict):
+                    continue
+                ok_n = value.get("ok")
+                fail_n = value.get("fail")
+                if isinstance(ok_n, int) and isinstance(fail_n, int):
+                    self._trigger_counters[str(key)] = {"ok": ok_n, "fail": fail_n}
         if self._unlock_stats:
             _LOGGER.info(
                 "Restored door stats: %s total, %s gates with history",
@@ -1445,6 +1520,7 @@ class WuYeBaoClient:
             "token_refresh_fail": int(stats["token_refresh_fail"]),
             "last": dict(stats["last"]),
             "per_gate": self._per_gate_breakdown(),
+            "by_trigger": _trigger_rows(self._trigger_counters),
             "history": [dict(row) for row in reversed(self._unlock_history)],
             "incidents": _door_incidents(
                 self._unlock_history, INCIDENT_GAP_SECONDS, INCIDENT_LIMIT

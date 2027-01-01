@@ -287,7 +287,7 @@ async def _visitor_call_poller(
                     ok = True
                     error = ""
                     try:
-                        await client.open_door_sip(gate)
+                        await client.open_door_sip(gate, trigger="自动")
                     except Exception as err:  # noqa: BLE001
                         ok = False
                         error = str(err)
@@ -407,7 +407,7 @@ async def _async_handle_open_door(call: ServiceCall) -> dict[str, Any]:
             "device_number": str(gate.get("deviceNumber") or ""),
         }
         try:
-            result = await client.open_door_sip(gate)
+            result = await client.open_door_sip(gate, trigger="服务")
         except Exception as err:  # noqa: BLE001 - reported through the response
             # A door that refuses to open is a result, not a crashed service
             # call: automations get ``ok: false`` plus the retry detail instead

@@ -215,7 +215,7 @@ class WuYeBaoRetryFailedDoorButton(ButtonEntity):
         if gate is None:
             raise HomeAssistantError(f"找不到门「{target}」，可能已被移除")
         try:
-            await self._client.open_door_sip(gate)
+            await self._client.open_door_sip(gate, trigger="重试按钮")
         except Exception as err:  # noqa: BLE001 - surfaced to the user
             hint = _unlock_error_hint(str(err))
             raise HomeAssistantError(f"重试失败：{hint or err}") from err

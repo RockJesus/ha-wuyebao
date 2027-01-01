@@ -467,6 +467,12 @@ class WuYeBaoDoorActivitySensor(SensorEntity):
             "记录条数": len(stats.get("history") or []),
             "开门事故": stats.get("incidents") or [],
             "事故数": len(stats.get("incidents") or []),
+            "按来源统计": stats.get("by_trigger") or [],
+            "重试开门次数": sum(
+                int(row.get("成功") or 0) + int(row.get("失败") or 0)
+                for row in (stats.get("by_trigger") or [])
+                if row.get("来源") == "重试按钮"
+            ),
         }
 
 
